@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::radio::RadioGroup;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, IntoElement,
@@ -83,14 +83,14 @@ impl ShareDialog {
 
 impl Render for ShareDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = crate::design::palette(cx);
         let mut form = v_flex().gap_3().w(px(480.));
         if let Some((link, pwd)) = self.result.clone() {
             let link2 = link.clone();
             let both = if pwd.is_empty() { link.clone() } else { format!("{link} 提取码: {pwd}") };
             form = form
                 .child(div().child("分享成功"))
-                .child(div().px_2().py_1().bg(theme.secondary).rounded_md().child(link.clone()))
+                .child(div().px_2().py_1().bg(p.inset).rounded_md().child(link.clone()))
                 .when(!pwd.is_empty(), |this| this.child(div().child(format!("提取码: {pwd}"))))
                 .child(h_flex().gap_2().justify_end()
                     .child(Button::new("sh-copy-link").label("复制链接").on_click(cx.listener(move |this, _, window, cx| this.copy(link2.clone(), window, cx))))
@@ -99,7 +99,7 @@ impl Render for ShareDialog {
             return form;
         }
         form = form
-            .child(div().text_color(theme.muted_foreground).child(format!("分享 {} 项", self.paths.len())))
+            .child(div().text_color(p.muted).child(format!("分享 {} 项", self.paths.len())))
             .child(h_flex().gap_2().items_center().child("有效期").child(
                 RadioGroup::new("sh-period").children(PERIOD_LABELS)
                     .selected_index(Some(self.period))

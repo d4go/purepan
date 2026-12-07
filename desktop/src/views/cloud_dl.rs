@@ -19,7 +19,7 @@ use crate::api::{self};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::task_ui::{circle_button, empty_state, progress_bar, sep_dot, soft_pill, status_tag, task_card};
 use crate::components::toast;
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::Backend;
 use crate::util;
 
@@ -175,22 +175,22 @@ impl CloudDlView {
         let (icon, bg, fg) = design::file_visual(&t.task_name, p.is_dark);
         let tile = div()
             .size(px(44.))
-            .rounded(px(12.))
+            .rounded(radius::LG)
             .bg(bg)
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .child(Icon::new(icon).size(px(20.)).text_color(fg))
+            .child(Icon::new(icon).size(icon::MD).text_color(fg))
             .into_any_element();
 
-        let mut title = h_flex().gap(px(8.)).items_center().min_w_0().overflow_hidden();
+        let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
         title = title.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(14.))
+                .text_size(font::MD)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(t.task_name.clone()),
         );
@@ -199,20 +199,20 @@ impl CloudDlView {
             title = title.child(soft_pill(format!("{} 个文件", t.file_list.len()), p.selected_bg, p.muted));
         }
 
-        let mut mid = v_flex().flex_1().min_w_0().gap(px(6.)).overflow_hidden().child(title);
+        let mut mid = v_flex().flex_1().min_w_0().gap(space::SM).overflow_hidden().child(title);
 
         if !completed {
-            let fill = if is_cancellable(t.status) { p.primary } else { p.faint.alpha(0.5) };
-            mid = mid.child(progress_bar(pct, fill, p.faint.alpha(0.18)));
+            let fill = if is_cancellable(t.status) { p.primary } else { p.paused_fill };
+            mid = mid.child(progress_bar(pct, fill, p.track));
         }
 
         let mut meta = h_flex()
-            .gap(px(6.))
+            .gap(space::SM)
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .text_size(px(12.))
-            .text_color(p.faint);
+            .text_size(font::XS)
+            .text_color(p.muted);
         if completed {
             meta = meta.child(format!("共 {}", util::format_size(total)));
         } else {
@@ -224,7 +224,7 @@ impl CloudDlView {
         }
         mid = mid.child(meta);
 
-        let mut actions = h_flex().gap(px(2.)).items_center().flex_shrink_0();
+        let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         if is_cancellable(t.status) {
             actions = actions.child(circle_button(
                 p,
@@ -262,16 +262,16 @@ impl Render for CloudDlView {
 
         let header = h_flex()
             .h(px(68.))
-            .px(px(32.))
-            .gap(px(12.))
+            .px(space::XXL)
+            .gap(space::MD)
             .items_center()
             .flex_shrink_0()
-            .child(div().text_size(px(18.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("离线下载"))
+            .child(div().text_size(font::LG).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("离线下载"))
             .child(status_pill)
             .child(div().flex_1())
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .items_center()
                     .child(
                         Button::new("cd-new")
@@ -320,9 +320,9 @@ impl Render for CloudDlView {
                 .id("cd-scroll")
                 .flex_1()
                 .min_h_0()
-                .gap(px(10.))
-                .px(px(32.))
-                .py(px(16.))
+                .gap(space::MD)
+                .px(space::XXL)
+                .py(space::LG)
                 .overflow_y_scrollbar();
             for t in &self.tasks {
                 list = list.child(self.render_row(t, &p, cx));

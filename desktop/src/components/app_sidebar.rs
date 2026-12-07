@@ -1,4 +1,4 @@
-//! 云盘侧边栏:品牌、分组导航、设置与存储容量。
+//! 云盘侧边栏:分组导航、设置与存储容量。
 //! 导航项使用圆角整行高亮,选中时同步加深图标和文字。
 
 use std::time::Duration;
@@ -9,12 +9,12 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, ease_in_out, img,
-    px, relative,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, ease_in_out, px,
+    relative,
 };
 use purepan_backend::netdisk::StorageQuota;
 
-use crate::design::Palette;
+use crate::design::{Palette, font, icon, radius, space};
 use crate::util;
 
 /// 主导航页面。
@@ -97,17 +97,17 @@ where
         h_flex()
             .id(nav.label())
             .h(px(36.))
-            .px(px(10.))
-            .gap(px(10.))
-            .rounded(px(8.))
+            .px(space::MD)
+            .gap(space::MD)
+            .rounded(radius::MD)
             .cursor_pointer()
-            .text_size(px(14.))
+            .text_size(font::MD)
             .text_color(foreground)
             .hover(|s| s.bg(hover_bg))
             .when(selected, |d| d.bg(nav_selected_bg).font_weight(FontWeight::SEMIBOLD))
             .child(
                 Icon::new(nav.icon())
-                    .size(px(18.))
+                    .size(icon::MD)
                     .flex_shrink_0()
                     .text_color(foreground),
             )
@@ -117,10 +117,10 @@ where
 
     let nav_groups = v_flex()
         .flex_1()
-        .gap(px(14.))
+        .gap(space::LG)
         .children(NAV_GROUPS.iter().map(|group| {
             v_flex()
-                .gap(px(2.))
+                .gap(space::XXS)
                 .children(group.iter().copied().map(&nav_item))
         }));
 
@@ -128,28 +128,26 @@ where
         .w(px(220.))
         .h_full()
         .flex_shrink_0()
-        // 背景由 AppShell 的 chrome 底色透出,与顶栏/内容区外沿同色连为一体。
-        .px(px(16.))
-        .py(px(24.))
-        .gap(px(20.))
-        .child(
-            h_flex()
-                .gap(px(10.))
-                .items_center()
-                .px(px(10.))
-                .child(img(util::app_logo()).size(px(24.)).rounded(px(6.)))
-                .child(
-                    div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child("PurePan"),
-                ),
-        )
+        // 背景由 AppShell 的左列底色透出;顶部拖拽条浮在内容之上。
+        // macOS 红绿灯压在左上角:首组导航让到它下面,左边缘与第一颗灯对齐;
+        // 其余平台没有红绿灯,顶部与右侧面板顶边对齐,保持常规内边距。
+        .pl(if cfg!(target_os = "macos") {
+            px(9.)
+        } else {
+            space::LG
+        })
+        .pr(space::LG)
+        .pt(if cfg!(target_os = "macos") {
+            px(40.)
+        } else {
+            px(6.)
+        })
+        .pb(space::XL)
+        .gap(space::XL)
         .child(nav_groups)
         .child(
             v_flex()
-                .gap(px(16.))
+                .gap(space::LG)
                 .child(render_storage(storage, p))
                 .child(nav_item(Nav::Settings)),
         )
@@ -165,7 +163,7 @@ fn render_storage(storage: StorageStatus, p: &Palette) -> impl IntoElement {
                 (quota.used.min(quota.total) as f64 / quota.total as f64) as f32
             };
             v_flex()
-                .gap(px(6.))
+                .gap(space::SM)
                 .child(
                     div().h(px(3.)).w_full().rounded_full().bg(p.border).child(
                         div()
@@ -182,14 +180,14 @@ fn render_storage(storage: StorageStatus, p: &Palette) -> impl IntoElement {
                 .child(
                     h_flex()
                         .justify_between()
-                        .gap(px(6.))
+                        .gap(space::SM)
                         .child(format!("可用 {}", util::format_size(available)))
                         .child(format!("已用 {}", util::format_size(quota.used))),
                 )
                 .into_any_element()
         }
         StorageStatus::Loading => h_flex()
-            .gap(px(6.))
+            .gap(space::SM)
             .child(Spinner::new().with_size(px(12.)).color(p.primary))
             .child("正在读取容量…")
             .into_any_element(),
@@ -197,9 +195,13 @@ fn render_storage(storage: StorageStatus, p: &Palette) -> impl IntoElement {
     };
 
     v_flex()
-        .gap(px(6.))
-        .px(px(10.))
-        .text_size(px(11.))
+        .gap(space::SM)
+        .p(space::MD)
+        .rounded(radius::LG)
+        .bg(p.card)
+        .border(px(1.))
+        .border_color(p.border)
+        .text_size(font::XS)
         .text_color(p.muted)
         .child(div().font_weight(FontWeight::MEDIUM).child("网盘空间"))
         .child(details)

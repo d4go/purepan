@@ -1,11 +1,58 @@
-//! 极简云盘视觉规范的设计 token(颜色 / 阴影 / 图标底色)。
-//! 亮暗两套取自设计稿,组件库主题仍负责原生控件外观。
+//! 极简云盘视觉规范的设计 token(颜色 / 尺度 / 阴影 / 图标底色)。
+//! 亮暗两套取自设计稿,文字与胶囊配色按 WCAG 2.x 实测(正文 ≥4.5:1,
+//! 交互边界与图标 ≥3:1);组件库主题由 `theme.rs` 对齐同一套色。
+//!
+//! 约定:颜色分「填充级」与「文字级」——`primary` / `danger` 用于填充、图标、
+//! 进度条;`primary_text` / `danger_text` / `*_soft` 配对用于文字与胶囊。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, Background, BoxShadow, Hsla, linear_color_stop, linear_gradient, px, rgb,
 };
+
+/// 间距阶梯(与 gpui-base `SpacingTokens` 同值)。
+pub mod space {
+    use gpui_kit::{Pixels, px};
+
+    pub const XXS: Pixels = px(2.);
+    pub const XS: Pixels = px(4.);
+    pub const SM: Pixels = px(8.);
+    pub const MD: Pixels = px(12.);
+    pub const LG: Pixels = px(16.);
+    pub const XL: Pixels = px(24.);
+    pub const XXL: Pixels = px(32.);
+}
+
+/// 圆角阶梯:控件 / 列表行 / 卡片与图标砖 / 弹层。
+pub mod radius {
+    use gpui_kit::{Pixels, px};
+
+    pub const SM: Pixels = px(6.);
+    pub const MD: Pixels = px(10.);
+    pub const LG: Pixels = px(14.);
+    pub const XL: Pixels = px(20.);
+}
+
+/// 字号阶梯:辅助 / 次要 / 正文 / 页标题。
+pub mod font {
+    use gpui_kit::{Pixels, px};
+
+    pub const XS: Pixels = px(12.);
+    pub const SM: Pixels = px(13.);
+    pub const MD: Pixels = px(14.);
+    pub const LG: Pixels = px(18.);
+}
+
+/// 图标尺寸阶梯:行内 / 常规 / 强调 / 空状态主图标。
+pub mod icon {
+    use gpui_kit::{Pixels, px};
+
+    pub const SM: Pixels = px(16.);
+    pub const MD: Pixels = px(20.);
+    pub const LG: Pixels = px(24.);
+    pub const XL: Pixels = px(28.);
+}
 
 pub struct Palette {
     pub canvas: Hsla,
@@ -14,14 +61,48 @@ pub struct Palette {
     pub chrome: Hsla,
     pub sidebar: Hsla,
     pub card: Hsla,
+    /// 装饰性细线(卡片/分隔线),刻意保持极轻。
     pub border: Hsla,
+    /// 承载交互语义的边界(输入框/选中态),≥3:1。
+    pub border_strong: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
+    /// 仅用于占位符/禁用/装饰,禁止用于正文。
     pub faint: Hsla,
+    /// 文件夹图标色(暖阳黄,图标级 ≥3:1)。
+    pub folder_icon: Hsla,
+    /// 文件夹渐变砖上的图标/文字前景。
+    pub on_folder_tile: Hsla,
+    /// 内凹面(分段控件轨道、提示块、次级按钮底)。
+    pub inset: Hsla,
+    /// 进度条轨道底色。
+    pub track: Hsla,
+    /// 进度条暂停态填充色(琥珀,与其状态胶囊同语言)。
+    pub paused_fill: Hsla,
+    /// 填充级品牌色:按钮底以外的图标、进度条、选中描边。
     pub primary: Hsla,
+    /// 文字级品牌色:链接、文字强调。
+    pub primary_text: Hsla,
+    /// 主按钮底色与前景。
+    pub primary_btn: Hsla,
+    pub on_primary_btn: Hsla,
+    /// 品牌柔和底(胶囊/图标砖)与其上的文字色。
     pub primary_soft: Hsla,
+    pub on_primary_soft: Hsla,
     pub selected_bg: Hsla,
+    /// 焦点环。
+    pub ring: Hsla,
+    pub success_text: Hsla,
+    pub success_soft: Hsla,
+    pub on_success_soft: Hsla,
+    pub warning_text: Hsla,
+    pub warning_soft: Hsla,
+    pub on_warning_soft: Hsla,
+    /// 填充级危险色(图标/进度)。
     pub danger: Hsla,
+    pub danger_text: Hsla,
+    pub danger_soft: Hsla,
+    pub on_danger_soft: Hsla,
     pub is_dark: bool,
 }
 
@@ -32,14 +113,34 @@ impl Palette {
             chrome: rgb(0xF6F8FD).into(),
             sidebar: rgb(0xF4F7FC).alpha(0.78).into(),
             card: rgb(0xFFFFFF).into(),
-            border: rgb(0x0F172A).alpha(0.06).into(),
+            border: rgb(0x0F172A).alpha(0.10).into(),
+            border_strong: rgb(0x8A93A2).into(),
             text: rgb(0x1F2937).into(),
             muted: rgb(0x6B7280).into(),
-            faint: rgb(0x9CA3AF).into(),
+            faint: rgb(0x7B8494).into(),
+            folder_icon: rgb(0xD97706).into(),
+            on_folder_tile: rgb(0xFFFFFF).alpha(0.92).into(),
+            inset: rgb(0xE9EDF5).into(),
+            track: rgb(0x7B8494).alpha(0.18).into(),
+            paused_fill: rgb(0xB45309).into(),
             primary: rgb(0x3B82F6).into(),
-            primary_soft: rgb(0x3B82F6).alpha(0.12).into(),
+            primary_text: rgb(0x2563EB).into(),
+            primary_btn: rgb(0x2563EB).into(),
+            on_primary_btn: rgb(0xFFFFFF).into(),
+            primary_soft: rgb(0x2563EB).alpha(0.10).into(),
+            on_primary_soft: rgb(0x1D4ED8).into(),
             selected_bg: rgb(0x3B82F6).alpha(0.04).into(),
+            ring: rgb(0x2563EB).into(),
+            success_text: rgb(0x047857).into(),
+            success_soft: rgb(0x047857).alpha(0.10).into(),
+            on_success_soft: rgb(0x047857).into(),
+            warning_text: rgb(0xB45309).into(),
+            warning_soft: rgb(0xB45309).alpha(0.10).into(),
+            on_warning_soft: rgb(0x92400E).into(),
             danger: rgb(0xEF4444).into(),
+            danger_text: rgb(0xDC2626).into(),
+            danger_soft: rgb(0xDC2626).alpha(0.10).into(),
+            on_danger_soft: rgb(0xB91C1C).into(),
             is_dark: false,
         }
     }
@@ -50,14 +151,34 @@ impl Palette {
             chrome: rgb(0x1B1D21).into(),
             sidebar: rgb(0x1C1E22).alpha(0.85).into(),
             card: rgb(0x20232A).into(),
-            border: rgb(0xFFFFFF).alpha(0.08).into(),
+            border: rgb(0xFFFFFF).alpha(0.10).into(),
+            border_strong: rgb(0x64748B).into(),
             text: rgb(0xE5E7EB).into(),
             muted: rgb(0x9CA3AF).into(),
-            faint: rgb(0x6B7280).into(),
+            faint: rgb(0x8A93A2).into(),
+            folder_icon: rgb(0xFBBF24).into(),
+            on_folder_tile: rgb(0xFFFFFF).alpha(0.92).into(),
+            inset: rgb(0x2A2E37).into(),
+            track: rgb(0x8A93A2).alpha(0.18).into(),
+            paused_fill: rgb(0xFBBF24).into(),
             primary: rgb(0x3B82F6).into(),
-            primary_soft: rgb(0x3B82F6).alpha(0.18).into(),
+            primary_text: rgb(0x60A5FA).into(),
+            primary_btn: rgb(0x2563EB).into(),
+            on_primary_btn: rgb(0xFFFFFF).into(),
+            primary_soft: rgb(0x60A5FA).alpha(0.16).into(),
+            on_primary_soft: rgb(0x60A5FA).into(),
             selected_bg: rgb(0x3B82F6).alpha(0.10).into(),
+            ring: rgb(0x60A5FA).into(),
+            success_text: rgb(0x34D399).into(),
+            success_soft: rgb(0x34D399).alpha(0.16).into(),
+            on_success_soft: rgb(0x34D399).into(),
+            warning_text: rgb(0xFBBF24).into(),
+            warning_soft: rgb(0xFBBF24).alpha(0.16).into(),
+            on_warning_soft: rgb(0xFBBF24).into(),
             danger: rgb(0xF87171).into(),
+            danger_text: rgb(0xF87171).into(),
+            danger_soft: rgb(0xFCA5A5).alpha(0.16).into(),
+            on_danger_soft: rgb(0xFCA5A5).into(),
             is_dark: true,
         }
     }

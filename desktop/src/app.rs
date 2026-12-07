@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Sizable as _, TitleBar, WindowExt as _};
+use gpui_kit::component::{Sizable as _, TitleBar, WindowExt as _, v_flex};
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Bounds, Context, Entity,
     ExternalPaths, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
@@ -24,7 +24,7 @@ use crate::bridge::{ConnectionState, EventHub, ToastKind, UiEvent};
 use crate::components::dialogs::transfer_dialog::TransferDialog;
 use crate::components::app_sidebar::{self, Nav, StorageStatus};
 use crate::components::{app_title_bar, toast};
-use crate::design;
+use crate::design::{self, radius};
 use crate::state::{AuthStore, Backend, BackendHealth};
 use crate::views::files::{FilesView, queue_upload_paths};
 use crate::views::{login::LoginView, placeholder::Placeholder};
@@ -636,8 +636,8 @@ impl Render for AppShell {
         let palette = design::palette(cx);
         let screen = self.controller.read(cx).screen;
         let nav = self.controller.read(cx).nav;
-        // 窗口 chrome 底色:登录/启动窗为 canvas(与登录框同色);
-        // 主窗为 chrome 色,顶栏/侧栏/内容区外沿连为一体,内容面板浮于其上。
+        // 窗口 chrome 底色:登录/启动窗为 canvas(与登录框同色);主窗为 chrome 色,
+        // 只在侧栏一侧露出,右侧内容面板从窗口顶边一路白到底。
         let frame_bg = match screen {
             Screen::Boot | Screen::Login => palette.canvas,
             _ => palette.chrome,
@@ -648,22 +648,23 @@ impl Render for AppShell {
             .flex_col()
             .size_full()
             .bg(frame_bg)
-            .text_color(palette.text)
-            .child(app_title_bar::render(frame_bg));
+            .text_color(palette.text);
 
         match screen {
             Screen::Boot => {
-                root = root.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .child(Spinner::new().with_size(px(32.)))
-                        .child("正在启动…"),
-                );
+                root = root
+                    .child(app_title_bar::render(frame_bg))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .child(Spinner::new().with_size(px(32.)))
+                            .child("正在启动…"),
+                    );
             }
             Screen::Login => {
                 if self.login.is_none() {
@@ -673,7 +674,9 @@ impl Render for AppShell {
                         LoginView::new(controller, add_mode, window, cx)
                     }));
                 }
-                root = root.child(self.login.clone().unwrap());
+                root = root
+                    .child(app_title_bar::render(frame_bg))
+                    .child(self.login.clone().unwrap());
             }
             Screen::Main => {
                 let controller = self.controller.clone();
@@ -685,6 +688,38 @@ impl Render for AppShell {
                     }
                 });
                 let drop_background = palette.primary_soft;
+                // 右列标题栏浮层:不占布局高度,内容从窗口顶边开始。背景透明,
+                // 免得把面板左上/左下的圆角重新填成直角。
+                let title_overlay = div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(28.))
+                    .child(app_title_bar::render(gpui_kit::transparent_black()));
+                let main_body = div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.main_view(nav, window, cx));
+                // macOS 没有自绘窗口按钮,浮层压在内容之下,让页面顶部的按钮照常可点;
+                // Windows/Linux 的最小化/最大化/关闭在右上角,且该区域已由系统按标题栏
+                // 命中测试接管,所以浮层必须画在内容之上,保证按钮不被页面盖住。
+                let content = v_flex()
+                    .id("content-panel")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    // 四周留同样宽的缝并整体收圆角:右侧面板是一整块浮起的卡片。
+                    .m(px(6.))
+                    .rounded(radius::LG)
+                    .bg(palette.canvas)
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_background));
+                let content = if cfg!(target_os = "macos") {
+                    content.child(title_overlay).child(main_body)
+                } else {
+                    content.child(main_body).child(title_overlay)
+                };
                 root = root.child(
                     div()
                         .id("file-drop-target")
@@ -695,22 +730,30 @@ impl Render for AppShell {
                         .overflow_hidden()
                         .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_background))
                         .on_drop(cx.listener(Self::on_file_drop))
-                        .child(sidebar)
+                        // 左列:拖拽条浮在侧栏顶部(不占布局高度),侧栏内容从面板顶边同高开始。
                         .child(
-                            div()
-                                .id("content-panel")
-                                .flex_1()
-                                .min_w_0()
-                                .mr(px(6.))
-                                .mb(px(6.))
-                                .overflow_hidden()
-                                .bg(palette.canvas)
-                                .rounded(px(12.))
-                                .drag_over::<ExternalPaths>(
-                                    move |style, _, _, _| style.bg(drop_background),
+                            v_flex()
+                                .w(px(220.))
+                                .h_full()
+                                .flex_shrink_0()
+                                .relative()
+                                .bg(palette.sidebar)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(28.))
+                                        .child(app_title_bar::drag_strip(
+                                            palette.sidebar,
+                                            window,
+                                            cx,
+                                        )),
                                 )
-                                .child(self.main_view(nav, window, cx)),
-                        ),
+                                .child(div().flex_1().min_h_0().child(sidebar)),
+                        )
+                        .child(content),
                 );
             }
         }

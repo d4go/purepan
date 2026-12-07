@@ -9,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, BorrowAppContext as _, Context, Entity,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderImage,
@@ -25,6 +25,7 @@ use crate::components::app_sidebar::Nav;
 use crate::state::{AuthStore, Backend};
 use crate::util;
 
+use crate::design::{self, font, icon, radius, space};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LoginTab {
     QrCode,
@@ -396,11 +397,11 @@ impl LoginView {
     }
 
     fn render_qr_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme().clone();
+        let p = design::palette(cx);
         let (icon, accent, title, detail, action) = if self.login_success {
             (
                 IconName::Check,
-                theme.success,
+                p.success_text,
                 if self.add_mode {
                     "账号添加成功"
                 } else {
@@ -419,7 +420,7 @@ impl LoginView {
         } else if self.canceled {
             (
                 IconName::RefreshCw,
-                theme.muted_foreground,
+                p.muted,
                 "已取消登录",
                 Some(format!("{} 秒后自动刷新二维码", self.cancel_seconds)),
                 Some(
@@ -433,7 +434,7 @@ impl LoginView {
         } else if self.is_expired {
             (
                 IconName::RefreshCw,
-                theme.muted_foreground,
+                p.muted,
                 "二维码已过期",
                 None,
                 Some(
@@ -447,7 +448,7 @@ impl LoginView {
         } else if self.is_scanned {
             (
                 IconName::Smartphone,
-                theme.primary,
+                p.primary,
                 "已扫码",
                 Some("请在手机百度 App 上确认登录".into()),
                 None,
@@ -462,13 +463,13 @@ impl LoginView {
                 .inset_0()
                 .items_center()
                 .justify_center()
-                .gap(px(10.))
-                .px(px(16.))
+                .gap(space::MD)
+                .px(space::LG)
                 .text_center()
                 .bg(linear_gradient(
                     155.,
-                    linear_color_stop(theme.background.opacity(0.9), 0.),
-                    linear_color_stop(theme.background.opacity(0.98), 1.),
+                    linear_color_stop(p.card.opacity(0.9), 0.),
+                    linear_color_stop(p.card.opacity(0.98), 1.),
                 ))
                 .child(
                     div()
@@ -487,21 +488,21 @@ impl LoginView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(Icon::new(icon).size(px(24.)).text_color(accent)),
+                                .child(Icon::new(icon).size(icon::LG).text_color(accent)),
                         ),
                 )
                 .child(
                     div()
-                        .text_size(px(17.))
+                        .text_size(font::LG)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
+                        .text_color(p.text)
                         .child(title),
                 )
                 .when_some(detail, |overlay, detail| {
                     overlay.child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
+                            .text_size(font::XS)
+                            .text_color(p.muted)
                             .child(detail),
                     )
                 })
@@ -511,44 +512,44 @@ impl LoginView {
     }
 
     fn render_qrcode(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let p = design::palette(cx);
         let frame = div()
             .relative()
             .size(px(224.))
             .flex_shrink_0()
-            .rounded(px(20.))
+            .rounded(radius::XL)
             .overflow_hidden()
             .border_1()
-            .border_color(theme.border);
+            .border_color(p.border);
 
         let mut waiting_for_scan = false;
         let frame = if self.qr_loading {
-            frame.bg(theme.background).child(
+            frame.bg(p.card).child(
                 v_flex()
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .gap(px(10.))
-                    .text_size(px(13.))
-                    .text_color(theme.muted_foreground)
+                    .gap(space::MD)
+                    .text_size(font::SM)
+                    .text_color(p.muted)
                     .child(Spinner::new().with_size(px(24.)))
                     .child("正在生成二维码…"),
             )
         } else if let Some(err) = &self.qr_error {
-            frame.bg(theme.background).child(
+            frame.bg(p.card).child(
                 v_flex()
                     .size_full()
-                    .px(px(14.))
+                    .px(space::LG)
                     .items_center()
                     .justify_center()
-                    .gap(px(10.))
+                    .gap(space::MD)
                     .text_center()
-                    .text_size(px(12.))
-                    .text_color(theme.muted_foreground)
+                    .text_size(font::XS)
+                    .text_color(p.muted)
                     .child(
                         Icon::new(IconName::CircleX)
-                            .size(px(26.))
-                            .text_color(theme.danger),
+                            .size(icon::LG)
+                            .text_color(p.danger),
                     )
                     .child(err.clone())
                     .child(
@@ -569,7 +570,7 @@ impl LoginView {
             };
             frame
                 .bg(gpui_kit::white())
-                .p(px(12.))
+                .p(space::MD)
                 .when_some(image.clone(), |frame, image| {
                     frame.child(img(image).size_full())
                 })
@@ -578,19 +579,19 @@ impl LoginView {
 
         v_flex()
             .items_center()
-            .gap(px(14.))
+            .gap(space::LG)
             .child(frame)
             .child(
                 v_flex()
                     .h(px(44.))
                     .items_center()
-                    .gap(px(4.))
+                    .gap(space::XS)
                     .when(waiting_for_scan, |hint| {
-                        hint.child(div().text_size(px(13.)).child("请使用百度 App 扫码登录"))
+                        hint.child(div().text_size(font::SM).child("请使用百度 App 扫码登录"))
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.muted_foreground)
+                                    .text_size(font::XS)
+                                    .text_color(p.muted)
                                     .child(format!("二维码将在 {} 秒后过期", self.countdown)),
                             )
                     }),
@@ -599,10 +600,10 @@ impl LoginView {
     }
 
     fn render_cookie(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = design::palette(cx);
         let expanded = self.cookie_tips_expanded;
         let tips = v_flex()
-            .gap(px(6.))
+            .gap(space::SM)
             .child(
                 h_flex().child(
                     Button::new("cookie-tips-header")
@@ -616,7 +617,7 @@ impl LoginView {
                             } else {
                                 IconName::ChevronDown
                             })
-                            .size(px(12.)),
+                            .size(icon::SM),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.cookie_tips_expanded = !this.cookie_tips_expanded;
@@ -627,15 +628,15 @@ impl LoginView {
             .when(expanded, |tips| {
                 tips.child(
                     v_flex()
-                        .gap(px(6.))
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded(px(10.))
+                        .gap(space::SM)
+                        .px(space::MD)
+                        .py(space::MD)
+                        .rounded(radius::MD)
                         .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.secondary.opacity(0.55))
-                        .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
+                        .border_color(p.border)
+                        .bg(p.inset.opacity(0.55))
+                        .text_size(font::XS)
+                        .text_color(p.muted)
                         .child("1. 在浏览器打开 pan.baidu.com 并登录。")
                         .child("2. 打开开发者工具的「网络」面板，刷新页面并选中一条网盘请求。")
                         .child("3. 在「请求标头」中找到 Cookie，复制完整值并粘贴到输入框。"),
@@ -643,14 +644,14 @@ impl LoginView {
             });
 
         v_flex()
-            .gap(px(12.))
+            .gap(space::MD)
             .flex_shrink_0()
             .child(
                 v_flex()
-                    .gap(px(8.))
+                    .gap(space::SM)
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(font::SM)
                             .font_weight(FontWeight::MEDIUM)
                             .child("百度网盘 Cookie"),
                     )
@@ -663,14 +664,14 @@ impl LoginView {
                         field.child(
                             h_flex()
                                 .items_start()
-                                .gap(px(6.))
-                                .px(px(10.))
-                                .py(px(8.))
-                                .rounded(px(8.))
-                                .bg(theme.danger.opacity(0.09))
-                                .text_color(theme.danger)
-                                .text_size(px(12.))
-                                .child(Icon::new(IconName::CircleX).size(px(14.)).flex_shrink_0())
+                                .gap(space::SM)
+                                .px(space::MD)
+                                .py(space::SM)
+                                .rounded(radius::MD)
+                                .bg(p.danger_soft)
+                                .text_color(p.on_danger_soft)
+                                .text_size(font::XS)
+                                .child(Icon::new(IconName::CircleX).size(icon::SM).flex_shrink_0())
                                 .child(div().min_w_0().flex_1().child(err)),
                         )
                     }),
@@ -693,7 +694,7 @@ impl LoginView {
 
 impl Render for LoginView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = design::palette(cx);
         let finishing = self.login_success || self.cookie_loading;
         let mut content = v_flex().flex_1().min_h_0().px_6().py_4().gap_4();
 
@@ -707,7 +708,7 @@ impl Render for LoginView {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(theme.info.opacity(0.1))
+                    .bg(p.primary_soft)
                     .child(format!("添加新账号(已有 {count} 个)"))
                     .child(
                         Button::new("back-settings")
@@ -731,7 +732,7 @@ impl Render for LoginView {
                 .gap_1()
                 .p_1()
                 .rounded_lg()
-                .bg(theme.secondary)
+                .bg(p.inset)
                 .child(
                     Button::new("tab-qrcode")
                         .when(tab == LoginTab::QrCode, |b| b.primary())
@@ -778,10 +779,10 @@ impl Render for LoginView {
             v_flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(4.))
-                .text_size(px(11.))
-                .text_color(theme.muted_foreground)
-                .child(img(util::app_logo()).size(px(28.)).rounded(px(7.)))
+                .gap(space::XS)
+                .text_size(font::XS)
+                .text_color(p.muted)
+                .child(img(util::app_logo()).size(px(28.)).rounded(radius::SM))
                 .child(concat!("v", env!("CARGO_PKG_VERSION"))),
         )
     }

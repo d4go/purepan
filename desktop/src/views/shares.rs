@@ -9,7 +9,7 @@ use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, ClipboardItem, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Window, div, px, rgb,
+    Window, div, px,
 };
 
 use crate::api::share::ShareRecordData;
@@ -18,7 +18,7 @@ use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::app_sidebar::Nav;
 use crate::components::task_ui::{circle_button, empty_state, sep_dot, soft_pill, task_card};
 use crate::components::toast;
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::Backend;
 
 /// 有效期标签:永久 / 到期日期。
@@ -138,33 +138,29 @@ impl SharesView {
 
         let tile = div()
             .size(px(44.))
-            .rounded(px(12.))
+            .rounded(radius::LG)
             .bg(p.primary_soft)
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .child(Icon::new(IconName::Share2).size(px(20.)).text_color(p.primary))
+            .child(Icon::new(IconName::Share2).size(icon::MD).text_color(p.primary))
             .into_any_element();
 
-        let mut title = h_flex().gap(px(8.)).items_center().min_w_0().overflow_hidden();
+        let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
         title = title.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(14.))
+                .text_size(font::MD)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(path),
         );
         title = title.child(if status == 0 {
-            soft_pill(
-                "正常",
-                if p.is_dark { p.primary.alpha(0.16) } else { rgb(0xD1FAE5).into() },
-                if p.is_dark { rgb(0x34D399).into() } else { rgb(0x059669).into() },
-            )
+            soft_pill("正常", p.success_soft, p.on_success_soft)
         } else {
-            soft_pill("已失效", if p.is_dark { p.danger.alpha(0.16) } else { rgb(0xFEE2E2).into() }, p.danger)
+            soft_pill("已失效", p.danger_soft, p.on_danger_soft)
         });
         title = title.child(soft_pill(
             format_expiry(expired, s.expired_time),
@@ -172,21 +168,21 @@ impl SharesView {
             p.muted,
         ));
 
-        let mut mid = v_flex().flex_1().min_w_0().gap(px(6.)).overflow_hidden().child(title);
+        let mut mid = v_flex().flex_1().min_w_0().gap(space::SM).overflow_hidden().child(title);
 
         let mut meta = h_flex()
-            .gap(px(6.))
+            .gap(space::SM)
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .text_size(px(12.))
-            .text_color(p.faint);
+            .text_size(font::XS)
+            .text_color(p.muted);
         meta = meta.child(div().truncate().child(link.clone()));
         meta = meta.child(sep_dot(p));
         meta = meta.child(format!("{} 次浏览", s.view_count));
         mid = mid.child(meta);
 
-        let mut actions = h_flex().gap(px(2.)).items_center().flex_shrink_0();
+        let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
         actions = actions.child(circle_button(p, call("sh-pwd"), IconName::KeyRound, move |this, _, cx| {
             this.show_detail(id, cx)
@@ -216,16 +212,16 @@ impl Render for SharesView {
 
         let header = h_flex()
             .h(px(68.))
-            .px(px(32.))
-            .gap(px(12.))
+            .px(space::XXL)
+            .gap(space::MD)
             .items_center()
             .flex_shrink_0()
-            .child(div().text_size(px(18.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("分享管理"))
+            .child(div().text_size(font::LG).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("分享管理"))
             .child(status_pill)
             .child(div().flex_1())
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .items_center()
                     .child(
                         Button::new("sh-refresh")
@@ -262,9 +258,9 @@ impl Render for SharesView {
                 .id("sh-scroll")
                 .flex_1()
                 .min_h_0()
-                .gap(px(10.))
-                .px(px(32.))
-                .py(px(16.))
+                .gap(space::MD)
+                .px(space::XXL)
+                .py(space::LG)
                 .overflow_y_scrollbar();
             for s in &self.shares {
                 list = list.child(self.render_row(s, &p, cx));

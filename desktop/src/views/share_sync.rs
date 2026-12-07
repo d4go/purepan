@@ -23,7 +23,7 @@ use crate::components::task_ui::{
     circle_button, empty_state, sep_dot, soft_pill, task_card,
 };
 use crate::components::toast;
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::Backend;
 use crate::util;
 
@@ -183,44 +183,44 @@ impl ShareSyncView {
         // 左:同步图标
         let tile = div()
             .size(px(44.))
-            .rounded(px(12.))
+            .rounded(radius::LG)
             .bg(p.primary_soft)
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .child(Icon::new(IconName::FolderSync).size(px(20.)).text_color(p.primary))
+            .child(Icon::new(IconName::FolderSync).size(icon::MD).text_color(p.primary))
             .into_any_element();
 
         // 中:名称 / 状态 / 链接与目标
-        let mut title = h_flex().gap(px(8.)).items_center().min_w_0().overflow_hidden();
+        let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
         title = title.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(14.))
+                .text_size(font::MD)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(s.name.clone()),
         );
         title = title.child(if enabled {
-            soft_pill("已启用", if p.is_dark { p.primary.alpha(0.16) } else { gpui_kit::rgb(0xD1FAE5).into() }, if p.is_dark { gpui_kit::rgb(0x34D399).into() } else { gpui_kit::rgb(0x059669).into() })
+            soft_pill("已启用", p.success_soft, p.on_success_soft)
         } else {
             soft_pill("已停用", p.selected_bg, p.muted)
         });
         if link_invalid {
-            title = title.child(soft_pill("链接失效", if p.is_dark { p.danger.alpha(0.16) } else { gpui_kit::rgb(0xFEE2E2).into() }, p.danger));
+            title = title.child(soft_pill("链接失效", p.danger_soft, p.on_danger_soft));
         }
 
-        let mut mid = v_flex().flex_1().min_w_0().gap(px(6.)).overflow_hidden().child(title);
+        let mut mid = v_flex().flex_1().min_w_0().gap(space::SM).overflow_hidden().child(title);
 
         let mut meta = h_flex()
-            .gap(px(6.))
+            .gap(space::SM)
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .text_size(px(12.))
-            .text_color(p.faint);
+            .text_size(font::XS)
+            .text_color(p.muted);
         meta = meta.child(div().truncate().child(s.share_url.clone()));
         if !paths.is_empty() {
             meta = meta.child(sep_dot(p));
@@ -229,7 +229,7 @@ impl ShareSyncView {
         mid = mid.child(meta);
 
         // 右:同步 / 恢复 / 启停 / 历史 / 删除
-        let mut actions = h_flex().gap(px(2.)).items_center().flex_shrink_0();
+        let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
         let id_trigger = id.clone();
         actions = actions.child(circle_button(p, call("ss-trigger"), IconName::RefreshCw, move |this, _, cx| {
@@ -267,15 +267,15 @@ fn run_row(run: &RunRecord, p: &Palette) -> AnyElement {
     let failed = v.get("failed_count").and_then(|s| s.as_u64()).unwrap_or(0);
     let started_text = if started > 0 { util::format_timestamp(started) } else { "-".into() };
     h_flex()
-        .gap(px(8.))
+        .gap(space::SM)
         .items_center()
-        .px(px(10.))
-        .py(px(8.))
+        .px(space::MD)
+        .py(space::SM)
         .border_b_1()
         .border_color(p.border)
-        .child(div().flex_1().truncate().text_size(px(12.)).child(started_text))
+        .child(div().flex_1().truncate().text_size(font::XS).child(started_text))
         .child(crate::components::task_ui::status_tag(&status, p))
-        .child(div().text_size(px(12.)).text_color(p.faint).child(format!("新增 {added} / 失败 {failed}")))
+        .child(div().text_size(font::XS).text_color(p.muted).child(format!("新增 {added} / 失败 {failed}")))
         .into_any_element()
 }
 
@@ -286,16 +286,16 @@ impl Render for ShareSyncView {
         let invalid_count = self.subs.iter().filter(|s| s.link_invalid || s.consecutive_link_failures > 0).count();
 
         let status_pill = if enabled_count > 0 {
-            soft_pill(format!("{enabled_count} 个已启用"), p.primary_soft, p.primary)
+            soft_pill(format!("{enabled_count} 个已启用"), p.primary_soft, p.on_primary_soft)
         } else if !self.subs.is_empty() {
-            soft_pill(format!("{} 个订阅", self.subs.len()), p.primary_soft, p.primary)
+            soft_pill(format!("{} 个订阅", self.subs.len()), p.primary_soft, p.on_primary_soft)
         } else {
             Tag::new().small().rounded_full().child("暂无订阅")
         };
 
-        let mut header_right = h_flex().gap(px(6.)).items_center();
+        let mut header_right = h_flex().gap(space::SM).items_center();
         if invalid_count > 0 {
-            header_right = header_right.child(soft_pill(format!("{invalid_count} 个链接失效"), if p.is_dark { p.danger.alpha(0.16) } else { gpui_kit::rgb(0xFEE2E2).into() }, p.danger));
+            header_right = header_right.child(soft_pill(format!("{invalid_count} 个链接失效"), p.danger_soft, p.on_danger_soft));
         }
         header_right = header_right
             .child(
@@ -316,11 +316,11 @@ impl Render for ShareSyncView {
 
         let header = h_flex()
             .h(px(68.))
-            .px(px(32.))
-            .gap(px(12.))
+            .px(space::XXL)
+            .gap(space::MD)
             .items_center()
             .flex_shrink_0()
-            .child(div().text_size(px(18.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("分享同步"))
+            .child(div().text_size(font::LG).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("分享同步"))
             .child(status_pill)
             .child(div().flex_1())
             .child(header_right)
@@ -346,9 +346,9 @@ impl Render for ShareSyncView {
                 .id("ss-scroll")
                 .flex_1()
                 .min_h_0()
-                .gap(px(10.))
-                .px(px(32.))
-                .py(px(16.))
+                .gap(space::MD)
+                .px(space::XXL)
+                .py(space::LG)
                 .overflow_y_scrollbar();
             for s in &self.subs {
                 list = list.child(self.render_row(s, &p, cx));
