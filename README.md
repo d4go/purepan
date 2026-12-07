@@ -18,8 +18,6 @@
 
 PurePan 是一个使用 Rust 和 GPUI（gpui-kit 组件库）构建的现代化百度网盘第三方桌面客户端，提供简洁的界面和高效的上传/下载功能。
 
-桌面端与后端运行在**同一进程**中：UI 通过进程内门面（`backend/src/server/inproc`）直接调用后端逻辑，不启动本地 HTTP 服务、不经过 WebSocket 或令牌认证。`purepan-backend` 仍可作为独立 HTTP/WebSocket 服务单独部署。
-
 ## ⭐ 支持项目发展
 
 如果这个项目对你有帮助，请点一个 **Star** 支持！
