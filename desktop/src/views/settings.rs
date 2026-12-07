@@ -10,7 +10,7 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, ClickEvent, Context, Div, Entity,
@@ -27,7 +27,7 @@ use crate::app::AppController;
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::dialogs::file_picker::{LocalFilePicker, PickerMode};
 use crate::components::toast;
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::{Backend, ThemePref};
 use crate::util;
 
@@ -59,9 +59,9 @@ pub struct SettingsView {
 fn card(p: &Palette) -> Div {
     v_flex()
         .w_full()
-        .gap(px(16.))
-        .p(px(20.))
-        .rounded(px(14.))
+        .gap(space::LG)
+        .p(space::XL)
+        .rounded(radius::LG)
         .bg(p.card)
         .border_1()
         .border_color(p.border)
@@ -69,7 +69,7 @@ fn card(p: &Palette) -> Div {
 
 fn card_title(title: &str, p: &Palette) -> Div {
     div()
-        .text_size(px(15.))
+        .text_size(font::MD)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(p.text)
         .child(title.to_string())
@@ -79,7 +79,7 @@ fn row_label(text: &str, p: &Palette) -> Div {
     div()
         .w(px(120.))
         .flex_shrink_0()
-        .text_size(px(13.))
+        .text_size(font::SM)
         .text_color(p.muted)
         .child(text.to_string())
 }
@@ -90,9 +90,9 @@ fn divider(p: &Palette) -> Div {
 
 fn num_field(label: &str, input: &Entity<InputState>, p: &Palette) -> AnyElement {
     h_flex()
-        .gap(px(8.))
+        .gap(space::SM)
         .items_center()
-        .child(div().text_size(px(12.)).text_color(p.faint).child(label.to_string()))
+        .child(div().text_size(font::XS).text_color(p.muted).child(label.to_string()))
         .child(Input::new(input).large().w(px(72.)))
         .into_any_element()
 }
@@ -108,8 +108,8 @@ fn avatar(name: &str, p: &Palette) -> AnyElement {
         .flex_shrink_0()
         .rounded_full()
         .bg(p.primary_soft)
-        .text_color(p.primary)
-        .text_size(px(14.))
+        .text_color(p.on_primary_soft)
+        .text_size(font::MD)
         .font_weight(FontWeight::SEMIBOLD)
         .flex()
         .items_center()
@@ -130,17 +130,17 @@ where
     h_flex()
         .id(label)
         .h(px(30.))
-        .px(px(12.))
-        .gap(px(6.))
-        .rounded(px(8.))
+        .px(space::MD)
+        .gap(space::SM)
+        .rounded(radius::MD)
         .cursor_pointer()
-        .text_size(px(13.))
+        .text_size(font::SM)
         .text_color(if selected { p.text } else { p.muted })
         .when(selected, |d| {
             d.bg(p.card).border_1().border_color(p.border)
         })
         .when(selected, |d| {
-            d.child(Icon::new(IconName::Check).size(px(12.)))
+            d.child(Icon::new(IconName::Check).size(icon::SM))
         })
         .child(label)
         .on_click(handler)
@@ -469,7 +469,6 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let p = design::palette(cx);
 
         let header = h_flex()
@@ -478,25 +477,25 @@ impl Render for SettingsView {
             .justify_between()
             .child(
                 v_flex()
-                    .gap(px(4.))
+                    .gap(space::XS)
                     .child(
                         div()
-                            .text_size(px(24.))
+                            .text_size(font::LG)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
                             .child("设置"),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(p.faint),
+                            .text_size(font::XS)
+                            .text_color(p.muted),
                     ),
             )
             .child(h_flex().when(self.saving, |d| {
                 d.child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(p.faint)
+                        .text_size(font::XS)
+                        .text_color(p.muted)
                         .child("保存中…"),
                 )
             }));
@@ -520,8 +519,8 @@ impl Render for SettingsView {
         if self.accounts.is_empty() {
             account_card = account_card.child(
                 div()
-                    .text_size(px(13.))
-                    .text_color(p.faint)
+                    .text_size(font::SM)
+                    .text_color(p.muted)
                     .child("尚未登录账号"),
             );
         }
@@ -537,19 +536,19 @@ impl Render for SettingsView {
             let uid_del = uid;
             account_card = account_card.child(
                 h_flex()
-                    .gap(px(12.))
+                    .gap(space::MD)
                     .items_center()
-                    .py(px(2.))
+                    .py(space::XXS)
                     .child(self.account_avatar(a, &p))
                     .child(
                         h_flex()
-                            .gap(px(8.))
+                            .gap(space::SM)
                             .items_center()
                             .flex_1()
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(14.))
+                                    .text_size(font::MD)
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text)
                                     .truncate()
@@ -557,19 +556,19 @@ impl Render for SettingsView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
-                                    .text_color(p.faint)
+                                    .text_size(font::XS)
+                                    .text_color(p.muted)
                                     .child(format!("· UID {uid}")),
                             )
                             .when(active, |d| {
                                 d.child(
                                     div()
-                                        .px(px(8.))
-                                        .py(px(2.))
-                                        .rounded(px(9999.))
-                                        .bg(theme.success.opacity(0.12))
-                                        .text_color(theme.success)
-                                        .text_size(px(11.))
+                                        .px(space::SM)
+                                        .py(space::XXS)
+                                        .rounded_full()
+                                        .bg(p.success_soft)
+                                        .text_color(p.on_success_soft)
+                                        .text_size(font::XS)
                                         .child("活跃"),
                                 )
                             }),
@@ -600,7 +599,7 @@ impl Render for SettingsView {
         let mut dl_card = card(&p).child(card_title("下载与上传", &p));
         dl_card = dl_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("下载目录", &p))
                 .child(div().flex_1().min_w_0().child(Input::new(&self.download_dir).large()))
@@ -616,7 +615,7 @@ impl Render for SettingsView {
         );
         dl_card = dl_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("每次下载前询问", &p))
                 .child(
@@ -632,12 +631,12 @@ impl Render for SettingsView {
         );
         dl_card = dl_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("下载并发", &p))
                 .child(
                     h_flex()
-                        .gap(px(24.))
+                        .gap(space::XL)
                         .items_center()
                         .child(num_field("线程", &self.dl_threads, &p))
                         .child(num_field("并发", &self.dl_concurrent, &p))
@@ -647,12 +646,12 @@ impl Render for SettingsView {
         dl_card = dl_card.child(divider(&p));
         dl_card = dl_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("上传并发", &p))
                 .child(
                     h_flex()
-                        .gap(px(24.))
+                        .gap(space::XL)
                         .items_center()
                         .child(num_field("线程", &self.ul_threads, &p))
                         .child(num_field("并发", &self.ul_concurrent, &p))
@@ -661,7 +660,7 @@ impl Render for SettingsView {
         );
         dl_card = dl_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("跳过隐藏文件", &p))
                 .child(
@@ -692,19 +691,19 @@ impl Render for SettingsView {
         let mut sec_card = card(&p).child(card_title("安全与网络", &p));
         sec_card = sec_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("加密密钥", &p))
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(13.))
+                        .text_size(font::SM)
                         .text_color(p.muted)
                         .child(enc_text),
                 )
                 .child(
                     h_flex()
-                        .gap(px(8.))
+                        .gap(space::SM)
                         .child(
                             Button::new("set-gen-key")
                                 .small()
@@ -721,8 +720,8 @@ impl Render for SettingsView {
                             Button::new("set-del-key")
                                 .small()
                                 .label("删除")
-                                .bg(theme.danger.opacity(0.10))
-                                .text_color(theme.danger)
+                                .bg(p.danger_soft)
+                                .text_color(p.on_danger_soft)
                                 .on_click(cx.listener(|this, _, _, cx| this.delete_key(cx))),
                         ),
                 ),
@@ -730,16 +729,16 @@ impl Render for SettingsView {
         sec_card = sec_card.child(divider(&p));
         sec_card = sec_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("网络代理", &p))
                 .child(
                     h_flex()
-                        .gap(px(8.))
+                        .gap(space::SM)
                         .items_center()
                         .flex_1()
-                        .child(div().text_size(px(13.)).text_color(p.text).child(proxy_text))
-                        .child(div().size(px(7.)).rounded_full().bg(theme.success)),
+                        .child(div().text_size(font::SM).text_color(p.text).child(proxy_text))
+                        .child(div().size(px(7.)).rounded_full().bg(p.success_text)),
                 )
                 .child(
                     Button::new("set-test-proxy")
@@ -753,15 +752,15 @@ impl Render for SettingsView {
         let mut win_card = card(&p).child(card_title("窗口与关于", &p));
         win_card = win_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("外观主题", &p))
                 .child(
                     h_flex()
-                        .gap(px(2.))
-                        .p(px(2.))
-                        .rounded(px(10.))
-                        .bg(theme.secondary)
+                        .gap(space::XXS)
+                        .p(space::XXS)
+                        .rounded(radius::MD)
+                        .bg(p.inset)
                         .child(seg_item(
                             "浅色",
                             self.theme == 0,
@@ -803,15 +802,15 @@ impl Render for SettingsView {
         win_card = win_card.child(divider(&p));
         win_card = win_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("关闭按钮行为", &p))
                 .child(
                     h_flex()
-                        .gap(px(2.))
-                        .p(px(2.))
-                        .rounded(px(10.))
-                        .bg(theme.secondary)
+                        .gap(space::XXS)
+                        .p(space::XXS)
+                        .rounded(radius::MD)
+                        .bg(p.inset)
                         .child(seg_item(
                             "退出程序",
                             self.close_behavior == 0,
@@ -839,12 +838,12 @@ impl Render for SettingsView {
         win_card = win_card.child(divider(&p));
         win_card = win_card.child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .child(row_label("版本", &p))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(font::SM)
                         .text_color(p.muted)
                         .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                 ),
@@ -853,9 +852,9 @@ impl Render for SettingsView {
         let page = v_flex()
             .w_full()
             .max_w(px(920.))
-            .gap(px(16.))
-            .px(px(40.))
-            .py(px(32.))
+            .gap(space::LG)
+            .px(space::XXL)
+            .py(space::XXL)
             .child(header)
             .child(account_card)
             .child(dl_card)

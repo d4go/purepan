@@ -21,7 +21,7 @@ use crate::components::task_ui::{
     circle_button, empty_state, progress_bar, sep_dot, soft_pill, status_tag, task_card,
 };
 use crate::components::toast;
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::task_cache::{v_bool, v_f64, v_str, v_u64};
 use crate::state::{Backend, TaskCache};
 use crate::util;
@@ -153,48 +153,48 @@ impl UploadsView {
         let (icon, bg, fg) = design::file_visual(&name, p.is_dark);
         let tile = div()
             .size(px(44.))
-            .rounded(px(12.))
+            .rounded(radius::LG)
             .bg(bg)
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .child(Icon::new(icon).size(px(20.)).text_color(fg))
+            .child(Icon::new(icon).size(icon::MD).text_color(fg))
             .into_any_element();
 
         // 中:名称 / 进度 / 元信息
-        let mut title = h_flex().gap(px(8.)).items_center().min_w_0().overflow_hidden();
+        let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
         title = title.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(14.))
+                .text_size(font::MD)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(name),
         );
         if v_bool(task, "encrypt_enabled") {
-            title = title.child(div().text_size(px(11.)).child("🔒"));
+            title = title.child(Icon::new(IconName::Lock).size(icon::SM).text_color(p.muted));
         }
         title = title.child(status_tag(&status, p));
         if v_bool(task, "is_rapid_upload") || status == "rapid_upload_success" {
             title = title.child(soft_pill("秒传", p.selected_bg, p.muted));
         }
 
-        let mut mid = v_flex().flex_1().min_w_0().gap(px(6.)).overflow_hidden().child(title);
+        let mut mid = v_flex().flex_1().min_w_0().gap(space::SM).overflow_hidden().child(title);
 
         if !completed {
-            let fill = if active { p.primary } else { p.faint.alpha(0.5) };
-            mid = mid.child(progress_bar(bar_pct, fill, p.faint.alpha(0.18)));
+            let fill = if active { p.primary } else { p.paused_fill };
+            mid = mid.child(progress_bar(bar_pct, fill, p.track));
         }
 
         let mut meta = h_flex()
-            .gap(px(6.))
+            .gap(space::SM)
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .text_size(px(12.))
-            .text_color(p.faint);
+            .text_size(font::XS)
+            .text_color(p.muted);
         if completed {
             meta = meta.child(format!("共 {}", util::format_size(total)));
         } else {
@@ -202,10 +202,13 @@ impl UploadsView {
             if active && speed > 0 {
                 meta = meta.child(sep_dot(p));
                 meta = meta.child(
-                    div()
-                        .text_color(p.primary)
+                    h_flex()
+                        .gap(space::XXS)
+                        .items_center()
+                        .text_color(p.primary_text)
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .child(format!("↑ {}", util::format_speed(speed))),
+                        .child(Icon::new(IconName::ArrowUp).size(icon::SM))
+                        .child(util::format_speed(speed)),
                 );
                 let remaining = total.saturating_sub(done) / speed.max(1);
                 meta = meta.child(sep_dot(p));
@@ -214,15 +217,22 @@ impl UploadsView {
         }
         if failed && !error.is_empty() {
             meta = meta.child(sep_dot(p));
-            meta = meta.child(div().truncate().text_color(p.danger).child(error));
+            meta = meta.child(div().truncate().text_color(p.danger_text).child(error));
         } else if !remote_path.is_empty() {
             meta = meta.child(sep_dot(p));
-            meta = meta.child(div().truncate().child(format!("→ {remote_path}")));
+            meta = meta.child(
+                h_flex()
+                    .gap(space::XXS)
+                    .items_center()
+                    .min_w_0()
+                    .child(Icon::new(IconName::ArrowRight).size(icon::SM).flex_shrink_0())
+                    .child(div().truncate().child(remote_path)),
+            );
         }
         mid = mid.child(meta);
 
         // 右:操作区
-        let mut actions = h_flex().gap(px(2.)).items_center().flex_shrink_0();
+        let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
 
         if active || paused {
@@ -282,28 +292,28 @@ impl Render for UploadsView {
 
         let speed_chip = (total_speed > 0).then(|| {
             h_flex()
-                .gap(px(4.))
+                .gap(space::XS)
                 .items_center()
-                .text_size(px(13.))
+                .text_size(font::SM)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .text_color(p.primary)
-                .child("↑")
+                .text_color(p.primary_text)
+                .child(Icon::new(IconName::ArrowUp).size(icon::SM))
                 .child(util::format_speed(total_speed))
         });
 
         let header = h_flex()
             .h(px(68.))
-            .px(px(32.))
-            .gap(px(12.))
+            .px(space::XXL)
+            .gap(space::MD)
             .items_center()
             .flex_shrink_0()
-            .child(div().text_size(px(18.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("上传"))
+            .child(div().text_size(font::LG).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("上传"))
             .child(status_pill)
             .when_some(speed_chip, |this, chip| this.child(chip))
             .child(div().flex_1())
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .items_center()
                     .child(
                         Button::new("ul-pause-all")
@@ -376,9 +386,9 @@ impl Render for UploadsView {
                 .id("ul-scroll")
                 .flex_1()
                 .min_h_0()
-                .gap(px(10.))
-                .px(px(32.))
-                .py(px(16.))
+                .gap(space::MD)
+                .px(space::XXL)
+                .py(space::LG)
                 .overflow_y_scrollbar();
             for t in &rows {
                 list = list.child(self.render_row(t, &p, cx));

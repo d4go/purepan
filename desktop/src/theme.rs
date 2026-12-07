@@ -2,17 +2,46 @@
 //! 偏好持久化在 `[ui] theme` 配置中,启动时由 probe_boot 读取并应用;
 //! 运行中可在设置页切换,系统外观变化时由窗口观察者自动同步(System 模式)。
 
+use std::rc::Rc;
+
 use gpui_kit::App;
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Theme, ThemeMode, ThemeSet};
 use gpui_kit::WindowAppearance;
 
 use purepan_backend::config::ThemeSetting;
 
 use crate::state::{ThemePref, UiPrefs};
 
+/// 与 `design::Palette` 同源的主题配置,让组件库控件与自绘界面共用一套色。
+const PUREPAN_THEME: &str = include_str!("../assets/purepan-theme.json");
+
 pub fn init(cx: &mut App) {
     // 兜底:首帧先跟随系统,probe_boot 读到配置后会覆盖
     Theme::sync_system_appearance(None, cx);
+    install_purepan_theme(cx);
+}
+
+/// `Theme::change` 只读 `Theme.light_theme` / `dark_theme`,注册表里的自定义主题不会
+/// 自动成为默认主题,因此这里直接替换这两个字段,再触发一次重载使其生效。
+fn install_purepan_theme(cx: &mut App) {
+    let set: ThemeSet = serde_json::from_str(PUREPAN_THEME).expect("内嵌主题 JSON 解析失败");
+    let (mut light, mut dark) = (None, None);
+    for theme in set.themes {
+        if theme.mode.is_dark() {
+            dark = Some(Rc::new(theme));
+        } else {
+            light = Some(Rc::new(theme));
+        }
+    }
+    let (Some(light), Some(dark)) = (light, dark) else {
+        panic!("内嵌主题 JSON 需要同时包含亮色与暗色两套主题");
+    };
+    Theme::update(cx, |theme| {
+        theme.light_theme = light;
+        theme.dark_theme = dark;
+    });
+    let mode = Theme::global(cx).mode;
+    Theme::change(mode, None, cx);
 }
 
 fn pref_from_setting(setting: ThemeSetting) -> ThemePref {

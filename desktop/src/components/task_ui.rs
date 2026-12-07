@@ -8,11 +8,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
-    rgb,
 };
 
-use crate::design::Palette;
-
+use crate::design::{Palette, font, icon, radius, space};
 pub fn status_label(status: &str) -> &'static str {
     match status {
         "pending" => "等待中",
@@ -74,20 +72,13 @@ pub fn soft_pill(label: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Tag {
 /// 状态胶囊:活跃淡蓝 / 暂停淡琥珀 / 完成淡绿 / 失败淡红 / 取消中性。
 pub fn status_tag(status: &str, p: &Palette) -> Tag {
     let (bg, fg): (Hsla, Hsla) = match status {
-        "paused" | "partially_completed" => {
-            let fg: Hsla = if p.is_dark { rgb(0xFBBF24).into() } else { rgb(0xB45309).into() };
-            (if p.is_dark { fg.alpha(0.16) } else { rgb(0xFEF3C7).into() }, fg)
-        }
+        "paused" | "partially_completed" => (p.warning_soft, p.on_warning_soft),
         "completed" | "transferred" | "rapid_upload_success" => {
-            let fg: Hsla = if p.is_dark { rgb(0x34D399).into() } else { rgb(0x059669).into() };
-            (if p.is_dark { fg.alpha(0.16) } else { rgb(0xD1FAE5).into() }, fg)
+            (p.success_soft, p.on_success_soft)
         }
-        "failed" | "transfer_failed" | "download_failed" => {
-            let fg = p.danger;
-            (if p.is_dark { fg.alpha(0.16) } else { rgb(0xFEE2E2).into() }, fg)
-        }
+        "failed" | "transfer_failed" | "download_failed" => (p.danger_soft, p.on_danger_soft),
         "cancelled" => (p.selected_bg, p.muted),
-        s if is_active_status(s) => (p.primary_soft, p.primary),
+        s if is_active_status(s) => (p.primary_soft, p.on_primary_soft),
         _ => (p.selected_bg, p.muted),
     };
     soft_pill(status_label(status), bg, fg)
@@ -107,7 +98,7 @@ pub fn progress_bar(pct: f32, fill: Hsla, track: Hsla) -> AnyElement {
 
 /// 元信息行中的间隔点。
 pub fn sep_dot(p: &Palette) -> AnyElement {
-    div().text_size(px(11.)).text_color(p.faint.alpha(0.7)).child("·").into_any_element()
+    div().text_size(font::XS).text_color(p.faint.alpha(0.7)).child("·").into_any_element()
 }
 
 /// 轻量的圆形图标按钮。
@@ -129,7 +120,7 @@ pub fn circle_button<V: 'static>(
         .justify_center()
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .child(Icon::new(icon).size(px(15.)).text_color(fg))
+        .child(Icon::new(icon).size(icon::SM).text_color(fg))
         .on_click(cx.listener(move |this, _, window, cx| handler(this, window, cx)))
         .into_any_element()
 }
@@ -146,27 +137,27 @@ pub fn empty_state(
         .flex_1()
         .items_center()
         .justify_center()
-        .gap(px(12.))
+        .gap(space::MD)
         .child(
             div()
                 .size(px(64.))
-                .rounded(px(18.))
+                .rounded(radius::XL)
                 .bg(p.primary_soft)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(icon).size(px(28.)).text_color(p.primary)),
+                .child(Icon::new(icon).size(icon::XL).text_color(p.primary)),
         )
         .child(
             div()
-                .text_size(px(15.))
+                .text_size(font::MD)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(title.into()),
         )
         .child(
             div()
-                .text_size(px(12.))
-                .text_color(p.faint)
+                .text_size(font::XS)
+                .text_color(p.muted)
                 .child(subtitle.into()),
         )
         .when_some(action, |this, action| this.child(action))
@@ -176,11 +167,11 @@ pub fn empty_state(
 /// 卡片行外壳:左侧类型图标 + 中间信息 + 右侧操作。
 pub fn task_card(p: &Palette, tile: AnyElement, mid: AnyElement, actions: AnyElement) -> AnyElement {
     h_flex()
-        .gap(px(14.))
+        .gap(space::LG)
         .items_center()
-        .px(px(16.))
-        .py(px(12.))
-        .rounded(px(14.))
+        .px(space::LG)
+        .py(space::MD)
+        .rounded(radius::LG)
         .bg(p.card)
         .border(px(1.))
         .border_color(p.border)

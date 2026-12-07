@@ -23,7 +23,7 @@ use crate::components::task_ui::{
     circle_button, empty_state, progress_bar, sep_dot, soft_pill, status_tag, task_card,
 };
 use crate::components::toast;
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::task_cache::{v_bool, v_str, v_u64};
 use crate::state::{Backend, TaskCache};
 
@@ -120,23 +120,23 @@ impl TransfersView {
         let (icon, bg, fg) = design::file_visual(&title_text, p.is_dark);
         let tile = div()
             .size(px(44.))
-            .rounded(px(12.))
+            .rounded(radius::LG)
             .bg(bg)
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .child(Icon::new(icon).size(px(20.)).text_color(fg))
+            .child(Icon::new(icon).size(icon::MD).text_color(fg))
             .into_any_element();
 
         // 中:标题 / 标签 / 进度 / 元信息
-        let mut title = h_flex().gap(px(8.)).items_center().min_w_0().overflow_hidden();
+        let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
         title = title.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(14.))
+                .text_size(font::MD)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(title_text),
         );
@@ -148,20 +148,20 @@ impl TransfersView {
             title = title.child(soft_pill("直下", p.selected_bg, p.muted));
         }
 
-        let mut mid = v_flex().flex_1().min_w_0().gap(px(6.)).overflow_hidden().child(title);
+        let mut mid = v_flex().flex_1().min_w_0().gap(space::SM).overflow_hidden().child(title);
 
         if !matches!(status.as_str(), "transferred" | "completed") {
-            let fill = if is_active(&status) { p.primary } else { p.faint.alpha(0.5) };
-            mid = mid.child(progress_bar(pct, fill, p.faint.alpha(0.18)));
+            let fill = if is_active(&status) { p.primary } else { p.paused_fill };
+            mid = mid.child(progress_bar(pct, fill, p.track));
         }
 
         let mut meta = h_flex()
-            .gap(px(6.))
+            .gap(space::SM)
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .text_size(px(12.))
-            .text_color(p.faint);
+            .text_size(font::XS)
+            .text_color(p.muted);
         if matches!(status.as_str(), "transferred" | "completed") {
             meta = meta.child(format!("共 {total} 个文件"));
         } else {
@@ -173,12 +173,12 @@ impl TransfersView {
         }
         if !error.is_empty() {
             meta = meta.child(sep_dot(p));
-            meta = meta.child(div().truncate().text_color(p.danger).child(error));
+            meta = meta.child(div().truncate().text_color(p.danger_text).child(error));
         }
         mid = mid.child(meta);
 
         // 右:取消 / 删除
-        let mut actions = h_flex().gap(px(2.)).items_center().flex_shrink_0();
+        let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
         if !terminal {
             let id_cancel = id.clone();
@@ -217,16 +217,16 @@ impl Render for TransfersView {
 
         let header = h_flex()
             .h(px(68.))
-            .px(px(32.))
-            .gap(px(12.))
+            .px(space::XXL)
+            .gap(space::MD)
             .items_center()
             .flex_shrink_0()
-            .child(div().text_size(px(18.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("转存"))
+            .child(div().text_size(font::LG).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("转存"))
             .child(status_pill)
             .child(div().flex_1())
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .items_center()
                     .child(
                         Button::new("tf-new")
@@ -276,9 +276,9 @@ impl Render for TransfersView {
                 .id("tf-scroll")
                 .flex_1()
                 .min_h_0()
-                .gap(px(10.))
-                .px(px(32.))
-                .py(px(16.))
+                .gap(space::MD)
+                .px(space::XXL)
+                .py(space::LG)
                 .overflow_y_scrollbar();
             for t in &rows {
                 list = list.child(self.render_row(t, &p, cx));

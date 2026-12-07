@@ -10,7 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -23,6 +23,7 @@ use crate::api::{self, ApiClient};
 use crate::state::Backend;
 use crate::util;
 
+use crate::design::icon;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerMode {
     Files,
@@ -227,7 +228,7 @@ impl LocalFilePicker {
 
 impl Render for LocalFilePicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = crate::design::palette(cx);
         let mode = self.mode;
         let sel_count = self.selected.len();
 
@@ -245,7 +246,7 @@ impl Render for LocalFilePicker {
         if self.loading {
             list = list.child(div().py_4().text_center().child("加载中..."));
         } else if self.entries.is_empty() {
-            list = list.child(div().py_4().text_center().text_color(theme.muted_foreground).child("空目录"));
+            list = list.child(div().py_4().text_center().text_color(p.muted).child("空目录"));
         } else {
             for (ix, e) in self.entries.iter().enumerate() {
                 let is_dir = e.entry_type == EntryType::Directory;
@@ -263,7 +264,7 @@ impl Render for LocalFilePicker {
                     .py_1p5()
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.secondary));
+                    .hover(|s| s.bg(p.text.alpha(0.05)));
                 if mode == PickerMode::Files {
                     let picker = picker.clone();
                     let sel_path2 = path.clone();
@@ -277,9 +278,9 @@ impl Render for LocalFilePicker {
                     );
                 }
                 row = row
-                    .child(Icon::new(icon).size(px(18.)).text_color(if is_dir { theme.primary } else { theme.muted_foreground }))
+                    .child(Icon::new(icon).size(icon::MD).text_color(if is_dir { p.folder_icon } else { p.muted }))
                     .child(div().flex_1().truncate().child(name))
-                    .child(div().text_color(theme.muted_foreground).child(if is_dir { "-".to_string() } else { size.map(util::format_size).unwrap_or_else(|| "-".into()) }))
+                    .child(div().text_color(p.muted).child(if is_dir { "-".to_string() } else { size.map(util::format_size).unwrap_or_else(|| "-".into()) }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if is_dir {
                             this.navigate(enter_path.clone(), cx);
@@ -312,7 +313,7 @@ impl Render for LocalFilePicker {
             .child(list)
             .child(
                 h_flex().gap_2().justify_between().items_center()
-                    .child(div().text_color(theme.muted_foreground).child(match mode {
+                    .child(div().text_color(p.muted).child(match mode {
                         PickerMode::Files => format!("已选择 {sel_count} 项"),
                         PickerMode::Directory => self.current_path.clone(),
                     }))

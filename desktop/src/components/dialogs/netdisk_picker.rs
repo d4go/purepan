@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -21,6 +21,7 @@ use crate::api::{self, ApiClient};
 use crate::components::breadcrumb;
 use crate::state::Backend;
 
+use crate::design::icon;
 type ConfirmFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 pub struct NetdiskPicker {
@@ -151,7 +152,7 @@ impl NetdiskPicker {
 
 impl Render for NetdiskPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = crate::design::palette(cx);
         let current = self.current_path.clone();
         let blocked_current = self.is_blocked_selection(&current);
 
@@ -159,7 +160,7 @@ impl Render for NetdiskPicker {
         if self.loading {
             list = list.child(div().py_4().text_center().child("加载中..."));
         } else if self.folders.is_empty() {
-            list = list.child(div().py_4().text_center().text_color(theme.muted_foreground).child("无子文件夹"));
+            list = list.child(div().py_4().text_center().text_color(p.muted).child("无子文件夹"));
         } else {
             for (ix, f) in self.folders.iter().enumerate() {
                 let path = f.file.path.clone();
@@ -174,9 +175,9 @@ impl Render for NetdiskPicker {
                         .px_2()
                         .py_1p5()
                         .rounded_md()
-                        .when(!disabled, |this| this.cursor_pointer().hover(|s| s.bg(theme.secondary)))
+                        .when(!disabled, |this| this.cursor_pointer().hover(|s| s.bg(p.text.alpha(0.05))))
                         .when(disabled, |this| this.opacity(0.4))
-                        .child(Icon::new(IconName::Folder).size(px(18.)).text_color(theme.primary))
+                        .child(Icon::new(IconName::Folder).size(icon::MD).text_color(p.folder_icon))
                         .child(div().flex_1().truncate().child(name))
                         .when(!disabled, |this| this.on_click(cx.listener(move |this, _, _, cx| {
                             this.navigate(enter_path.clone(), cx);

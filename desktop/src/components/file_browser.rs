@@ -9,9 +9,7 @@ use gpui_kit::{
     Styled as _, div, px,
 };
 
-use crate::design::Palette;
-
-pub const FOLDER_ICON_COLOR: u32 = 0xF59E0B;
+use crate::design::{Palette, font, space};
 
 pub fn header(
     breadcrumb: AnyElement,
@@ -22,13 +20,13 @@ pub fn header(
 ) -> AnyElement {
     h_flex()
         .h(px(68.))
-        .px(px(32.))
-        .gap(px(16.))
+        .px(space::XXL)
+        .gap(space::LG)
         .items_center()
         .flex_shrink_0()
         .child(
             h_flex()
-                .gap(px(12.))
+                .gap(space::MD)
                 .items_center()
                 .flex_1()
                 .min_w_0()
@@ -37,8 +35,8 @@ pub fn header(
                     row.child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(12.))
-                            .text_color(p.faint)
+                            .text_size(font::XS)
+                            .text_color(p.muted)
                             .child(if is_search {
                                 format!("搜索结果 · {count} 项")
                             } else {
@@ -57,18 +55,18 @@ pub fn scroll(id: &'static str) -> Scrollable<Stateful<Div>> {
         .flex_1()
         .min_h_0()
         .overflow_y_scrollbar()
-        .px(px(32.))
-        .py(px(24.))
+        .px(space::XXL)
+        .py(space::XL)
 }
 
 pub fn list_header(p: &Palette) -> AnyElement {
     h_flex()
         .h(px(34.))
-        .px(px(12.))
-        .gap(px(10.))
+        .px(space::MD)
+        .gap(space::MD)
         .items_center()
-        .text_size(px(12.))
-        .text_color(p.faint)
+        .text_size(font::XS)
+        .text_color(p.muted)
         .child(div().w(px(28.)))
         .child(div().w(px(22.)))
         .child(div().flex_1().child("名称"))
@@ -83,8 +81,8 @@ pub fn loading_state(p: &Palette, label: &'static str) -> AnyElement {
         .flex_1()
         .items_center()
         .justify_center()
-        .gap(px(10.))
-        .text_size(px(14.))
+        .gap(space::MD)
+        .text_size(font::MD)
         .text_color(p.muted)
         .child(Spinner::new().with_size(px(24.)).color(p.primary))
         .child(label)

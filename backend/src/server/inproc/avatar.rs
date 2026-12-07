@@ -19,7 +19,7 @@ pub async fn fetch(state: &AppState, url: String) -> Result<Vec<u8>, InprocError
 
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("PurePan/0.1.5");
+        .user_agent("PurePan/0.1.8");
     if let Ok(Some(proxy)) = proxy.to_reqwest_proxy() {
         builder = builder.proxy(proxy);
     }

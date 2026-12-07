@@ -14,7 +14,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, InteractiveElementExt as _, Sizable as _,
+    Disableable as _, Icon, InteractiveElementExt as _, Sizable as _,
     WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,7 +22,7 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, RenderImage,
     Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
-    WeakEntity, Window, div, img, px, rgb,
+    WeakEntity, Window, div, img, px,
 };
 
 use crate::api::file::{self, FileItemWithEncryption};
@@ -31,7 +31,7 @@ use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::app_sidebar::Nav;
 use crate::components::dialogs::file_picker::{LocalFilePicker, PickerMode};
 use crate::components::{file_browser, toast};
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::task_cache::v_str;
 use crate::state::{AuthStore, Backend, TaskCache};
 use crate::util;
@@ -373,7 +373,7 @@ impl TableDelegate for FilesDelegate {
     }
 
     fn render_tr(&mut self, row_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
-        let theme = cx.theme().clone();
+        let p = design::palette(cx);
         let view = self.view.clone();
         let Some((fs_id, is_dir, path)) = self.files.get(row_ix)
             .map(|f| (f.file.fs_id, f.file.isdir == 1, f.file.path.clone()))
@@ -385,7 +385,7 @@ impl TableDelegate for FilesDelegate {
         let view_dbl = view.clone();
         div()
             .id(("file-row", row_ix))
-            .when(active, |d| d.bg(theme.accent))
+            .when(active, |d| d.bg(p.selected_bg))
             // 桌面端习惯:单击选中,双击打开目录 / 下载文件
             .on_click(move |_, _, cx| {
                 let _ = view_click.update(cx, |v, cx| {
@@ -446,7 +446,7 @@ impl TableDelegate for FilesDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let Some(f) = self.files.get(row_ix).cloned() else { return div().into_any_element() };
-        let theme = cx.theme().clone();
+        let p = design::palette(cx);
         match col_ix {
             0 => {
                 let fs_id = f.file.fs_id;
@@ -474,14 +474,21 @@ impl TableDelegate for FilesDelegate {
             }
             1 => {
                 let name = util::display_name(&f);
-                let icon = if f.file.isdir == 1 { IconName::Folder } else { design::file_visual(&name, false).0 };
+                let (icon, color) = if f.file.isdir == 1 {
+                    (IconName::Folder, p.folder_icon)
+                } else {
+                    let (icon, _, fg) = design::file_visual(&name, p.is_dark);
+                    (icon, fg)
+                };
                 let encrypted = f.is_encrypted || f.is_encrypted_folder;
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(Icon::new(icon).size(px(20.)).text_color(if f.file.isdir == 1 { theme.primary } else { theme.muted_foreground }))
+                    .child(Icon::new(icon).size(icon::MD).text_color(color))
                     .child(div().truncate().child(name))
-                    .when(encrypted, |this| this.child(div().text_size(px(11.)).child("🔒")))
+                    .when(encrypted, |this| {
+                        this.child(Icon::new(IconName::Lock).size(icon::SM).text_color(p.muted))
+                    })
                     .into_any_element()
             }
             2 => div()
@@ -518,11 +525,12 @@ impl TableDelegate for FilesDelegate {
 
     fn render_empty(&mut self, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let msg = if self.is_search { "未找到匹配的文件" } else { "当前目录为空" };
+        let p = design::palette(cx);
         h_flex()
             .size_full()
             .justify_center()
             .items_center()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(p.muted)
             .child(msg)
             .into_any_element()
     }
@@ -1132,7 +1140,7 @@ impl FilesView {
                 d.text_color(p.text).font_weight(FontWeight::MEDIUM)
             })
             .when(!current, |d| {
-                d.text_color(p.faint).hover(|s| s.text_color(p.muted))
+                d.text_color(p.muted).hover(|s| s.text_color(p.text))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.navigate_to_dir(path.clone(), cx)))
             .child(label)
@@ -1140,7 +1148,7 @@ impl FilesView {
     }
 
     fn render_breadcrumb(&self, dir: &str, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let mut row = h_flex().gap(px(6.)).items_center().text_size(px(15.));
+        let mut row = h_flex().gap(space::SM).items_center().text_size(font::MD);
         row = row.child(self.crumb("全部文件".into(), "/".into(), dir == "/", p, cx));
         let mut acc = String::new();
         let parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
@@ -1150,7 +1158,7 @@ impl FilesView {
             let current = i + 1 == parts.len();
             row = row.child(
                 Icon::new(IconName::ChevronRight)
-                    .size(px(14.))
+                    .size(icon::SM)
                     .text_color(p.faint),
             );
             row = row.child(self.crumb((*part).to_string(), acc.clone(), current, p, cx));
@@ -1351,11 +1359,11 @@ impl FilesView {
                         .right(px(-3.))
                         .min_w(px(14.))
                         .h(px(14.))
-                        .px(px(3.))
+                        .px(space::XXS)
                         .rounded_full()
-                        .bg(p.primary)
-                        .text_color(rgb(0xFFFFFF))
-                        .text_size(px(9.))
+                        .bg(p.primary_btn)
+                        .text_color(p.on_primary_btn)
+                        .text_size(font::XS)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1383,8 +1391,8 @@ impl FilesView {
                 .size(px(28.))
                 .rounded_full()
                 .bg(p.primary_soft)
-                .text_color(p.primary)
-                .text_size(px(12.))
+                .text_color(p.on_primary_soft)
+                .text_size(font::XS)
                 .font_weight(FontWeight::SEMIBOLD)
                 .flex()
                 .items_center()
@@ -1406,7 +1414,7 @@ impl FilesView {
                 Input::new(&self.search_input)
                     .small()
                     .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(p.faint)),
+                    .prefix(Icon::new(IconName::Search).size(icon::SM).text_color(p.faint)),
             )
         });
 
@@ -1415,7 +1423,7 @@ impl FilesView {
             (!pending).then_some(item_count),
             is_search,
             h_flex()
-                .gap(px(6.))
+                .gap(space::SM)
                 .items_center()
                 .flex_shrink_0()
                 .when_some(search_field, |this, field| this.child(field))
@@ -1441,27 +1449,23 @@ impl FilesView {
 
         let tile = if is_dir {
             div()
-                .size(px(56.))
-                .rounded(px(14.))
+                .size(px(44.))
+                .rounded(radius::LG)
                 .bg(p.folder_tile(false))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    Icon::new(IconName::Folder)
-                        .size(px(28.))
-                        .text_color(rgb(0xFFFFFF).alpha(0.92)),
-                )
+                .child(Icon::new(IconName::Folder).size(icon::LG).text_color(p.on_folder_tile))
         } else {
             let (icon, bg, fg) = design::file_visual(&name, p.is_dark);
             div()
-                .size(px(56.))
-                .rounded(px(14.))
+                .size(px(44.))
+                .rounded(radius::LG)
                 .bg(bg)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(icon).size(px(26.)).text_color(fg))
+                .child(Icon::new(icon).size(icon::LG).text_color(fg))
         };
 
         let meta = if is_dir {
@@ -1474,9 +1478,14 @@ impl FilesView {
             )
         };
         let meta = if encrypted {
-            format!("🔒 {meta}")
+            h_flex()
+                .gap(space::XXS)
+                .items_center()
+                .child(Icon::new(IconName::Lock).size(icon::SM).text_color(p.muted))
+                .child(meta)
+                .into_any_element()
         } else {
-            meta
+            meta.into_any_element()
         };
 
         let view_sel = cx.entity().downgrade();
@@ -1524,7 +1533,7 @@ impl FilesView {
             .relative()
             .w(px(200.))
             .h(px(176.))
-            .rounded(px(16.))
+            .rounded(radius::XL)
             .bg(p.card)
             .border(px(1.))
             .border_color(if selected { p.primary } else { p.border })
@@ -1566,24 +1575,19 @@ impl FilesView {
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .gap(px(10.))
-                    .px(px(18.))
+                    .gap(space::MD)
+                    .px(space::LG)
                     .child(tile)
                     .child(
                         div()
                             .w_full()
                             .text_center()
                             .truncate()
-                            .text_size(px(14.))
+                            .text_size(font::MD)
                             .font_weight(FontWeight::MEDIUM)
                             .child(name),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(p.faint)
-                            .child(meta),
-                    ),
+                    .child(div().text_size(font::XS).text_color(p.muted).child(meta)),
             )
             .when(show_actions, |d| {
                 d.child(
@@ -1592,7 +1596,7 @@ impl FilesView {
                         .top(px(10.))
                         .left(px(10.))
                         .p(px(1.))
-                        .rounded(px(6.))
+                        .rounded(radius::SM)
                         .bg(p.card)
                         .child(checkbox),
                 )
@@ -1616,10 +1620,19 @@ impl FilesView {
         // 菜单展开期间保持按钮挂载,否则鼠标移到菜单上会卸载下拉菜单
         let menu_open = self.open_menu == Some(fs_id);
         let show_actions = hovered || selected || menu_open;
-        let name = if encrypted { format!("🔒 {name}") } else { name };
+        let name_el = if encrypted {
+            h_flex()
+                .gap(space::XXS)
+                .items_center()
+                .child(Icon::new(IconName::Lock).size(icon::SM).text_color(p.muted).flex_shrink_0())
+                .child(div().truncate().child(name.clone()))
+                .into_any_element()
+        } else {
+            div().truncate().child(name.clone()).into_any_element()
+        };
 
         let (icon, color) = if is_dir {
-            (IconName::Folder, rgb(file_browser::FOLDER_ICON_COLOR).into())
+            (IconName::Folder, p.folder_icon)
         } else {
             let (icon, _, fg) = design::file_visual(&name, p.is_dark);
             (icon, fg)
@@ -1669,8 +1682,8 @@ impl FilesView {
         div()
             .id(("file-row-ui", fs_id))
             .h(px(48.))
-            .px(px(12.))
-            .rounded(px(10.))
+            .px(space::MD)
+            .rounded(radius::MD)
             .cursor_pointer()
             .when(hovered || selected, |d| d.bg(p.selected_bg))
             .on_hover(cx.listener(move |this, hovered, _, cx| {
@@ -1707,7 +1720,7 @@ impl FilesView {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(space::MD)
                     .size_full()
                     .child(
                         div().w(px(28.)).child(if show_actions {
@@ -1716,30 +1729,29 @@ impl FilesView {
                             div().into_any_element()
                         }),
                     )
-                    .child(Icon::new(icon).size(px(22.)).text_color(color))
+                    .child(Icon::new(icon).size(icon::LG).text_color(color))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
+                            .text_size(font::MD)
                             .font_weight(FontWeight::MEDIUM)
-                            .child(name),
+                            .child(name_el),
                     )
                     .child(
                         div()
                             .w(px(120.))
                             .text_center()
-                            .text_size(px(12.))
-                            .text_color(p.faint)
+                            .text_size(font::XS)
+                            .text_color(p.muted)
                             .child(size_text),
                     )
                     .child(
                         div()
                             .w(px(170.))
                             .pl(px(28.))
-                            .text_size(px(12.))
-                            .text_color(p.faint)
+                            .text_size(font::XS)
+                            .text_color(p.muted)
                             .child(time_text),
                     )
                     .child(
@@ -1756,19 +1768,19 @@ impl FilesView {
 
     fn render_action_bar(&self, count: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let bar = h_flex()
-            .gap(px(4.))
+            .gap(space::XS)
             .items_center()
             .h(px(52.))
-            .px(px(14.))
-            .rounded(px(9999.))
+            .px(space::LG)
+            .rounded_full()
             .bg(p.card)
             .border(px(1.))
             .border_color(p.border)
             .shadow(p.card_shadow(true))
             .child(
                 div()
-                    .px(px(8.))
-                    .text_size(px(12.))
+                    .px(space::SM)
+                    .text_size(font::XS)
                     .text_color(p.muted)
                     .child(format!("已选择 {count} 项")),
             )
@@ -1893,12 +1905,12 @@ impl Render for FilesView {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .gap(px(10.))
+                    .gap(space::MD)
                     .text_color(palette.faint)
-                    .child(Icon::new(IconName::FolderOpen).size(px(40.)))
+                    .child(Icon::new(IconName::FolderOpen).size(icon::XL))
                     .child(msg)
                     .when(!is_search, |empty| {
-                        empty.child(div().text_size(px(12.)).child("拖入本地文件或文件夹以上传"))
+                        empty.child(div().text_size(font::XS).child("拖入本地文件或文件夹以上传"))
                     }),
             );
         } else {
@@ -1906,14 +1918,14 @@ impl Render for FilesView {
             let mut scroll = file_browser::scroll("files-scroll");
             match self.view_mode {
                 ViewMode::Grid => {
-                    let mut grid = div().flex().flex_wrap().gap(px(24.));
+                    let mut grid = div().flex().flex_wrap().gap(space::XL);
                     for f in &files {
                         grid = grid.child(self.render_card(f, &palette, cx));
                     }
                     scroll = scroll.child(grid);
                 }
                 ViewMode::List => {
-                    let mut rows = v_flex().gap(px(2.));
+                    let mut rows = v_flex().gap(space::XXS);
                     rows = rows.child(file_browser::list_header(&palette));
                     for f in &files {
                         rows = rows.child(self.render_list_row(f, &palette, cx));
@@ -1923,7 +1935,7 @@ impl Render for FilesView {
             }
             if has_more {
                 scroll = scroll.child(
-                    h_flex().justify_center().py(px(24.)).child(
+                    h_flex().justify_center().py(space::XL).child(
                         Button::new("files-load-more")
                             .small()
                             .label(if loading_more { "加载中…" } else { "加载更多" })

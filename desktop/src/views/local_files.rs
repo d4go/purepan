@@ -16,14 +16,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, AppContext as _, Context, Entity, Focusable, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 
 use crate::api::filesystem::{EntryType, FileEntry};
 use crate::api::{self, ApiClient};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::{file_browser, task_ui, toast};
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::Backend;
 use crate::util;
 
@@ -346,7 +346,7 @@ impl LocalFilesView {
             .truncate()
             .max_w(px(220.))
             .when(current, |d| d.text_color(p.text).font_weight(FontWeight::MEDIUM))
-            .when(!current, |d| d.text_color(p.faint).hover(|s| s.text_color(p.muted)))
+            .when(!current, |d| d.text_color(p.muted).hover(|s| s.text_color(p.text)))
             .on_click(cx.listener(move |this, _, _, cx| this.navigate(path.clone(), cx)))
             .child(label)
             .into_any_element()
@@ -355,7 +355,7 @@ impl LocalFilesView {
     fn render_breadcrumb(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let dir = self.current_dir.clone();
         let base = if self.base_dir.is_empty() { dir.clone() } else { self.base_dir.clone() };
-        let mut row = h_flex().gap(px(6.)).items_center().text_size(px(15.));
+        let mut row = h_flex().gap(space::SM).items_center().text_size(font::MD);
         row = row.child(self.crumb("本地文件".into(), base.clone(), dir == base, p, cx));
         let rel = dir.strip_prefix(&base).unwrap_or("").to_string();
         let mut acc = base.trim_end_matches('/').to_string();
@@ -364,7 +364,7 @@ impl LocalFilesView {
             acc.push('/');
             acc.push_str(part);
             let current = i + 1 == parts.len();
-            row = row.child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(p.faint));
+            row = row.child(Icon::new(IconName::ChevronRight).size(icon::SM).text_color(p.faint));
             row = row.child(self.crumb((*part).to_string(), acc.clone(), current, p, cx));
         }
         row.into_any_element()
@@ -403,7 +403,7 @@ impl LocalFilesView {
                 Input::new(&self.search_input)
                     .small()
                     .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(p.faint)),
+                    .prefix(Icon::new(IconName::Search).size(icon::SM).text_color(p.faint)),
             )
         });
 
@@ -446,7 +446,7 @@ impl LocalFilesView {
             (!self.loading).then_some(self.entries.len()),
             self.is_search,
             h_flex()
-                .gap(px(6.))
+                .gap(space::SM)
                 .items_center()
                 .flex_shrink_0()
                 .when_some(delete_btn, |this, btn| this.child(btn))
@@ -462,7 +462,7 @@ impl LocalFilesView {
 
     fn file_visual(&self, e: &FileEntry, p: &Palette) -> (IconName, Hsla) {
         if e.entry_type == EntryType::Directory {
-            (IconName::Folder, rgb(file_browser::FOLDER_ICON_COLOR).into())
+            (IconName::Folder, p.folder_icon)
         } else {
             let (icon, _, fg) = design::file_visual(&e.name, p.is_dark);
             (icon, fg)
@@ -555,8 +555,8 @@ impl LocalFilesView {
         div()
             .id(gpui_kit::SharedString::from(format!("local-row:{path}")))
             .h(px(48.))
-            .px(px(12.))
-            .rounded(px(10.))
+            .px(space::MD)
+            .rounded(radius::MD)
             .cursor_pointer()
             .when(hovered || selected || active, |d| d.bg(p.selected_bg))
             .on_hover(cx.listener(move |this, hovered, _, cx| {
@@ -583,7 +583,7 @@ impl LocalFilesView {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(space::MD)
                     .size_full()
                     .child(
                         div().w(px(28.)).child(if show_actions {
@@ -592,13 +592,13 @@ impl LocalFilesView {
                             div().into_any_element()
                         }),
                     )
-                    .child(Icon::new(icon).size(px(22.)).text_color(color))
+                    .child(Icon::new(icon).size(icon::LG).text_color(color))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(14.))
+                            .text_size(font::MD)
                             .font_weight(FontWeight::MEDIUM)
                             .child(name),
                     )
@@ -606,16 +606,16 @@ impl LocalFilesView {
                         div()
                             .w(px(120.))
                             .text_center()
-                            .text_size(px(12.))
-                            .text_color(p.faint)
+                            .text_size(font::XS)
+                            .text_color(p.muted)
                             .child(size_text),
                     )
                     .child(
                         div()
                             .w(px(170.))
                             .pl(px(28.))
-                            .text_size(px(12.))
-                            .text_color(p.faint)
+                            .text_size(font::XS)
+                            .text_color(p.muted)
                             .child(time_text),
                     )
                     .child(
@@ -644,24 +644,24 @@ impl LocalFilesView {
 
         let tile: AnyElement = if is_dir {
             div()
-                .size(px(56.))
-                .rounded(px(14.))
+                .size(px(44.))
+                .rounded(radius::LG)
                 .bg(p.folder_tile(false))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(IconName::Folder).size(px(28.)).text_color(gpui_kit::rgb(0xFFFFFF).alpha(0.92)))
+                .child(Icon::new(IconName::Folder).size(icon::LG).text_color(p.on_folder_tile))
                 .into_any_element()
         } else {
             let (icon, bg, fg) = design::file_visual(&name, p.is_dark);
             div()
-                .size(px(56.))
-                .rounded(px(14.))
+                .size(px(44.))
+                .rounded(radius::LG)
                 .bg(bg)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(icon).size(px(26.)).text_color(fg))
+                .child(Icon::new(icon).size(icon::LG).text_color(fg))
                 .into_any_element()
         };
 
@@ -720,7 +720,7 @@ impl LocalFilesView {
             .relative()
             .w(px(200.))
             .h(px(176.))
-            .rounded(px(16.))
+            .rounded(radius::XL)
             .bg(p.card)
             .border(px(1.))
             .border_color(if selected || active { p.primary } else { p.border })
@@ -752,22 +752,22 @@ impl LocalFilesView {
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .gap(px(10.))
-                    .px(px(18.))
+                    .gap(space::MD)
+                    .px(space::LG)
                     .child(tile)
                     .child(
                         div()
                             .w_full()
                             .text_center()
                             .truncate()
-                            .text_size(px(14.))
+                            .text_size(font::MD)
                             .font_weight(FontWeight::MEDIUM)
                             .child(name),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(p.faint)
+                            .text_size(font::XS)
+                            .text_color(p.muted)
                             .child(meta),
                     ),
             )
@@ -778,7 +778,7 @@ impl LocalFilesView {
                         .top(px(10.))
                         .left(px(10.))
                         .p(px(1.))
-                        .rounded(px(6.))
+                        .rounded(radius::SM)
                         .bg(p.card)
                         .child(checkbox),
                 )
@@ -858,14 +858,14 @@ impl Render for LocalFilesView {
             let mut scroll = file_browser::scroll("local-scroll");
             match self.view_mode {
                 ViewMode::List => {
-                    let mut rows = v_flex().gap(px(2.)).child(file_browser::list_header(&p));
+                    let mut rows = v_flex().gap(space::XXS).child(file_browser::list_header(&p));
                     for e in &self.entries {
                         rows = rows.child(self.render_list_row(e, &p, cx));
                     }
                     scroll = scroll.child(rows);
                 }
                 ViewMode::Grid => {
-                    let mut grid = div().flex().flex_wrap().gap(px(24.));
+                    let mut grid = div().flex().flex_wrap().gap(space::XL);
                     for e in &self.entries {
                         grid = grid.child(self.render_card(e, &p, cx));
                     }
@@ -874,7 +874,7 @@ impl Render for LocalFilesView {
             }
             if self.has_more {
                 scroll = scroll.child(
-                    h_flex().justify_center().py(px(24.)).child(
+                    h_flex().justify_center().py(space::XL).child(
                         Button::new("local-load-more")
                             .small()
                             .label(if self.loading_more { "加载中…" } else { "加载更多" })
@@ -886,13 +886,13 @@ impl Render for LocalFilesView {
         }
 
         let path = div()
-            .px(px(32.))
-            .pb(px(12.))
+            .px(space::XXL)
+            .pb(space::MD)
             .flex_shrink_0()
             .truncate()
             .text_right()
-            .text_size(px(12.))
-            .text_color(p.faint)
+            .text_size(font::XS)
+            .text_color(p.muted)
             .child(self.current_dir.clone());
 
         v_flex()

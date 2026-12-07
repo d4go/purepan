@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, AppContext as _, BorrowAppContext as _, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Window, div, px, rgb,
+    Window, div, px,
 };
 use serde_json::Value;
 
@@ -22,7 +22,7 @@ use crate::components::task_ui::{
     circle_button, progress_bar, sep_dot, soft_pill, status_label, status_tag, task_card,
 };
 use crate::components::toast;
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::task_cache::{v_bool, v_f64, v_str, v_u64};
 use crate::state::{Backend, TaskCache};
 use crate::util;
@@ -250,59 +250,58 @@ impl DownloadsView {
         let tile: AnyElement = if is_folder {
             div()
                 .size(px(44.))
-                .rounded(px(12.))
+                .rounded(radius::LG)
                 .bg(p.folder_tile(false))
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(Icon::new(IconName::Folder).size(px(22.)).text_color(rgb(0xFFFFFF).alpha(0.92)))
+                .child(Icon::new(IconName::Folder).size(icon::LG).text_color(p.on_folder_tile))
                 .into_any_element()
         } else {
             let (icon, bg, fg) = design::file_visual(&name, p.is_dark);
             div()
                 .size(px(44.))
-                .rounded(px(12.))
+                .rounded(radius::LG)
                 .bg(bg)
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(Icon::new(icon).size(px(20.)).text_color(fg))
+                .child(Icon::new(icon).size(icon::MD).text_color(fg))
                 .into_any_element()
         };
 
         // ── 中:名称 / 进度条 / 元信息 ──
-        let mut title = h_flex().gap(px(8.)).items_center().min_w_0().overflow_hidden();
+        let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
         title = title.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(14.))
+                .text_size(font::MD)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(name),
         );
         if v_bool(task, "is_encrypted") {
-            title = title.child(div().text_size(px(11.)).child("🔒"));
+            title = title.child(Icon::new(IconName::Lock).size(icon::SM).text_color(p.muted));
         }
         title = title.child(status_tag(&status, p));
 
-        let mut mid = v_flex().flex_1().min_w_0().gap(px(6.)).overflow_hidden().child(title);
+        let mut mid = v_flex().flex_1().min_w_0().gap(space::SM).overflow_hidden().child(title);
 
         if !completed {
-            let fill = if active { p.primary } else { p.faint.alpha(0.5) };
-            let track = p.faint.alpha(0.18);
-            mid = mid.child(progress_bar(bar_pct, fill, track));
+            let fill = if active { p.primary } else { p.paused_fill };
+            mid = mid.child(progress_bar(bar_pct, fill, p.track));
         }
 
         let mut meta = h_flex()
-            .gap(px(6.))
+            .gap(space::SM)
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .text_size(px(12.))
-            .text_color(p.faint);
+            .text_size(font::XS)
+            .text_color(p.muted);
         if completed {
             meta = meta.child(format!("共 {}", util::format_size(total)));
         } else {
@@ -318,10 +317,13 @@ impl DownloadsView {
             if active && speed > 0 {
                 meta = meta.child(sep_dot(p));
                 meta = meta.child(
-                    div()
-                        .text_color(p.primary)
+                    h_flex()
+                        .gap(space::XXS)
+                        .items_center()
+                        .text_color(p.primary_text)
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .child(format!("↓ {}", util::format_speed(speed))),
+                        .child(Icon::new(IconName::ArrowDown).size(icon::SM))
+                        .child(util::format_speed(speed)),
                 );
                 let remaining = total.saturating_sub(done) / speed.max(1);
                 meta = meta.child(sep_dot(p));
@@ -330,12 +332,12 @@ impl DownloadsView {
         }
         if failed && !error.is_empty() {
             meta = meta.child(sep_dot(p));
-            meta = meta.child(div().truncate().text_color(p.danger).child(error));
+            meta = meta.child(div().truncate().text_color(p.danger_text).child(error));
         }
         mid = mid.child(meta);
 
         // ── 右:操作区 ──
-        let mut actions = h_flex().gap(px(2.)).items_center().flex_shrink_0();
+        let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let can_open = !local_path.is_empty();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
 
@@ -422,28 +424,28 @@ impl Render for DownloadsView {
 
         let speed_chip = (total_speed > 0).then(|| {
             h_flex()
-                .gap(px(4.))
+                .gap(space::XS)
                 .items_center()
-                .text_size(px(13.))
+                .text_size(font::SM)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .text_color(p.primary)
-                .child("↓")
+                .text_color(p.primary_text)
+                .child(Icon::new(IconName::ArrowDown).size(icon::SM))
                 .child(util::format_speed(total_speed))
         });
 
         let header = h_flex()
             .h(px(68.))
-            .px(px(32.))
-            .gap(px(12.))
+            .px(space::XXL)
+            .gap(space::MD)
             .items_center()
             .flex_shrink_0()
-            .child(div().text_size(px(18.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("下载"))
+            .child(div().text_size(font::LG).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("下载"))
             .child(status_pill)
             .when_some(speed_chip, |this, chip| this.child(chip))
             .child(div().flex_1())
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .items_center()
                     .child(
                         Button::new("dl-pause-all")
@@ -516,9 +518,9 @@ impl Render for DownloadsView {
                 .id("dl-scroll")
                 .flex_1()
                 .min_h_0()
-                .gap(px(10.))
-                .px(px(32.))
-                .py(px(16.))
+                .gap(space::MD)
+                .px(space::XXL)
+                .py(space::LG)
                 .overflow_y_scrollbar();
             for f in &folders {
                 list = list.child(self.render_row(f, true, &p, cx));
@@ -597,20 +599,20 @@ impl Render for FolderDetail {
                 if rel.is_empty() { crate::api::file::basename(&v_str(c, "remote_path")) } else { rel }
             };
             list = list.child(
-                v_flex().gap(px(6.)).px(px(12.)).py(px(8.)).rounded(px(10.)).bg(p.sidebar)
+                v_flex().gap(space::SM).px(space::MD).py(space::SM).rounded(radius::MD).bg(p.card)
                     .child(
-                        h_flex().gap(px(8.)).items_center()
+                        h_flex().gap(space::SM).items_center()
                             .child(div().flex_1().min_w_0().truncate().child(name))
                             .child(status_tag(&v_str(c, "status"), &p))
-                            .child(div().text_size(px(12.)).text_color(p.faint).child(util::format_size(total))),
+                            .child(div().text_size(font::XS).text_color(p.muted).child(util::format_size(total))),
                     )
-                    .child(progress_bar(pct, p.primary, p.faint.alpha(0.18))),
+                    .child(progress_bar(pct, p.primary, p.track)),
             );
         }
 
         v_flex()
-            .gap(px(12.))
-            .child(div().text_size(px(12.)).text_color(p.muted).child(stats))
+            .gap(space::MD)
+            .child(div().text_size(font::XS).text_color(p.muted).child(stats))
             .child(list)
     }
 }

@@ -11,7 +11,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -26,6 +26,7 @@ use crate::components::toast;
 use crate::state::Backend;
 use crate::util;
 
+use crate::design::icon;
 type SuccessFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct TransferDialog {
@@ -173,7 +174,7 @@ impl TransferDialog {
 
 impl Render for TransferDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = crate::design::palette(cx);
         let mut form = v_flex().gap_3().w(px(520.));
         form = form
             .child(h_flex().gap_2().items_center().child("分享链接").child(Input::new(&self.share_url).large()))
@@ -190,7 +191,7 @@ impl Render for TransferDialog {
         );
 
         if self.previewed {
-            let mut list = v_flex().max_h(px(260.)).overflow_y_scrollbar().border_1().border_color(theme.border).rounded_md();
+            let mut list = v_flex().max_h(px(260.)).overflow_y_scrollbar().border_1().border_color(p.border).rounded_md();
             let picker = cx.entity().downgrade();
             for (ix, f) in self.files.iter().enumerate() {
                 let fs_id = f.fs_id;
@@ -205,9 +206,9 @@ impl Render for TransferDialog {
                                 cx.notify();
                             });
                         }))
-                        .child(Icon::new(if f.is_dir { IconName::Folder } else { IconName::FileText }).size(px(16.)))
+                        .child(Icon::new(if f.is_dir { IconName::Folder } else { IconName::FileText }).size(icon::SM))
                         .child(div().flex_1().truncate().child(f.name.clone()))
-                        .child(div().text_color(theme.muted_foreground).child(if f.is_dir { "-".to_string() } else { util::format_size(f.size) })),
+                        .child(div().text_color(p.muted).child(if f.is_dir { "-".to_string() } else { util::format_size(f.size) })),
                 );
             }
             form = form.child(list);

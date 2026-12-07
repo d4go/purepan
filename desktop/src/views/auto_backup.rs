@@ -24,7 +24,7 @@ use crate::components::task_ui::{
     circle_button, empty_state, soft_pill, status_tag, task_card,
 };
 use crate::components::toast;
-use crate::design::{self, Palette};
+use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::Backend;
 use crate::util;
 
@@ -208,54 +208,50 @@ impl AutoBackupView {
         let (icon, bg, fg) = direction_visual(&dir_key, p);
         let tile = div()
             .size(px(44.))
-            .rounded(px(12.))
+            .rounded(radius::LG)
             .bg(bg)
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .child(Icon::new(icon).size(px(20.)).text_color(fg))
+            .child(Icon::new(icon).size(icon::MD).text_color(fg))
             .into_any_element();
 
-        let mut title = h_flex().gap(px(8.)).items_center().min_w_0().overflow_hidden();
+        let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
         title = title.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(14.))
+                .text_size(font::MD)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(c.name.clone()),
         );
         title = title.child(soft_pill(dir, p.selected_bg, p.muted));
         title = title.child(if enabled {
-            soft_pill(
-                "已启用",
-                if p.is_dark { p.primary.alpha(0.16) } else { rgb(0xD1FAE5).into() },
-                if p.is_dark { rgb(0x34D399).into() } else { rgb(0x059669).into() },
-            )
+            soft_pill("已启用", p.success_soft, p.on_success_soft)
         } else {
             soft_pill("已停用", p.selected_bg, p.muted)
         });
         if encrypt {
-            title = title.child(div().text_size(px(11.)).child("🔒"));
+            title = title.child(Icon::new(IconName::Lock).size(icon::SM).text_color(p.muted));
         }
 
-        let mut mid = v_flex().flex_1().min_w_0().gap(px(6.)).overflow_hidden().child(title);
+        let mut mid = v_flex().flex_1().min_w_0().gap(space::SM).overflow_hidden().child(title);
 
         let mut meta = h_flex()
-            .gap(px(6.))
+            .gap(space::SM)
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .text_size(px(12.))
-            .text_color(p.faint);
+            .text_size(font::XS)
+            .text_color(p.muted);
         meta = meta.child(div().truncate().child(c.local_path.display().to_string()));
-        meta = meta.child(div().text_color(p.faint.alpha(0.8)).child("→"));
+        meta = meta.child(Icon::new(IconName::ArrowRight).size(icon::SM).text_color(p.faint));
         meta = meta.child(div().truncate().child(c.remote_path.clone()));
         mid = mid.child(meta);
 
-        let mut actions = h_flex().gap(px(2.)).items_center().flex_shrink_0();
+        let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
         let id_trigger = id.clone();
         actions = actions.child(circle_button(p, call("ab-trigger"), IconName::Play, move |this, _, cx| {
@@ -293,16 +289,16 @@ impl Render for AutoBackupView {
 
         let header = h_flex()
             .h(px(68.))
-            .px(px(32.))
-            .gap(px(12.))
+            .px(space::XXL)
+            .gap(space::MD)
             .items_center()
             .flex_shrink_0()
-            .child(div().text_size(px(18.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("自动备份"))
+            .child(div().text_size(font::LG).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("自动备份"))
             .child(status_pill)
             .child(div().flex_1())
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .items_center()
                     .child(
                         Button::new("ab-new")
@@ -342,9 +338,9 @@ impl Render for AutoBackupView {
                 .id("ab-scroll")
                 .flex_1()
                 .min_h_0()
-                .gap(px(10.))
-                .px(px(32.))
-                .py(px(16.))
+                .gap(space::MD)
+                .px(space::XXL)
+                .py(space::LG)
                 .overflow_y_scrollbar();
             for c in &self.configs {
                 list = list.child(self.render_row(c, &p, cx));
@@ -428,7 +424,7 @@ impl BackupDetail {
 impl Render for BackupDetail {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = design::palette(cx);
-        let mut tasks_sel = h_flex().gap(px(6.)).overflow_x_scrollbar();
+        let mut tasks_sel = h_flex().gap(space::SM).overflow_x_scrollbar();
         for t in &self.tasks {
             let tid = t.id.clone();
             let selected = self.selected_task.as_deref() == Some(t.id.as_str());
@@ -451,11 +447,11 @@ impl Render for BackupDetail {
             let failed = status == "failed";
             let failed_retry = failed;
             files = files.child(
-                h_flex().gap(px(8.)).items_center().px(px(10.)).py(px(8.))
+                h_flex().gap(space::SM).items_center().px(space::MD).py(space::SM)
                     .border_b_1().border_color(p.border)
                     .child(div().flex_1().truncate().child(name))
                     .child(status_tag(&status, &p))
-                    .child(div().text_size(px(12.)).text_color(p.faint).child(util::format_size(f.file_size)))
+                    .child(div().text_size(font::XS).text_color(p.muted).child(util::format_size(f.file_size)))
                     .when(failed_retry, |this| this.child(circle_button(
                         &p,
                         gpui_kit::SharedString::from(format!("bd-retry-{}", f.id)),
@@ -465,6 +461,6 @@ impl Render for BackupDetail {
                     ))),
             );
         }
-        v_flex().gap(px(12.)).child(tasks_sel).child(files)
+        v_flex().gap(space::MD).child(tasks_sel).child(files)
     }
 }
