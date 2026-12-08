@@ -26,6 +26,7 @@ use crate::api::{self};
 use crate::app::AppController;
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::dialogs::file_picker::{LocalFilePicker, PickerMode};
+use crate::components::dialogs::update_dialog::UpdateDialog;
 use crate::components::toast;
 use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::{Backend, ThemePref};
@@ -50,6 +51,7 @@ pub struct SettingsView {
     skip_hidden: bool,
     close_behavior: usize, // 0=close,1=minimize_to_tray
     theme: usize,          // 0=light,1=dark,2=system
+    check_update_on_startup: bool,
     saving: bool,
     dirty: bool,
     window_handle: AnyWindowHandle,
@@ -186,7 +188,7 @@ impl SettingsView {
             controller, config: Value::Null, accounts: Vec::new(), avatars: HashMap::new(),
             enc: None, proxy_status: String::new(),
             download_dir, dl_threads, dl_concurrent, dl_retries, ul_threads, ul_concurrent, ul_retries,
-            ask_each_time: false, skip_hidden: false, close_behavior: 0, theme: 2, saving: false, dirty: false,
+            ask_each_time: false, skip_hidden: false, close_behavior: 0, theme: 2, check_update_on_startup: true, saving: false, dirty: false,
             window_handle: window.window_handle(), _subscriptions: subs,
         };
         v.load_all(cx);
@@ -279,6 +281,9 @@ impl SettingsView {
             Some("dark") => 1,
             _ => 2,
         };
+        self.check_update_on_startup = self.config["ui"]["check_update_on_startup"]
+            .as_bool()
+            .unwrap_or(true);
         let vals = [
             (self.download_dir.clone(), g(&["download", "download_dir"])),
             (self.dl_threads.clone(), g(&["download", "max_global_threads"])),
@@ -316,6 +321,7 @@ impl SettingsView {
         cfg["upload"]["skip_hidden_files"] = json!(self.skip_hidden);
         cfg["ui"]["close_behavior"] = json!(if self.close_behavior == 1 { "minimize_to_tray" } else { "close" });
         cfg["ui"]["theme"] = json!(match self.theme { 0 => "light", 1 => "dark", _ => "system" });
+        cfg["ui"]["check_update_on_startup"] = json!(self.check_update_on_startup);
         self.saving = true;
         cx.notify();
         let b = cx.global::<Backend>();
@@ -463,6 +469,13 @@ impl SettingsView {
         });
         window.open_dialog(cx, move |d: Dialog, _, _| {
             d.title("选择下载目录").width(px(640.)).child(picker.clone())
+        });
+    }
+
+    fn open_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(UpdateDialog::new);
+        window.open_dialog(cx, move |d: Dialog, _, _| {
+            d.title("检查更新").width(px(520.)).child(dialog.clone())
         });
     }
 }
@@ -840,12 +853,38 @@ impl Render for SettingsView {
             h_flex()
                 .gap(space::MD)
                 .items_center()
+                .child(row_label("启动时检查更新", &p))
+                .child(
+                    Switch::new("set-check-update")
+                        .checked(self.check_update_on_startup)
+                        .on_change(cx.listener(|this, checked, _, cx| {
+                            this.check_update_on_startup = *checked;
+                            this.dirty = true;
+                            this.save(cx);
+                            cx.notify();
+                        })),
+                ),
+        );
+        win_card = win_card.child(divider(&p));
+        win_card = win_card.child(
+            h_flex()
+                .gap(space::MD)
+                .items_center()
                 .child(row_label("版本", &p))
                 .child(
                     div()
+                        .flex_1()
                         .text_size(font::SM)
                         .text_color(p.muted)
                         .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                )
+                .child(
+                    Button::new("set-check-update-now")
+                        .small()
+                        .label("检查更新")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_update_dialog(window, cx)
+                        })),
                 ),
         );
 

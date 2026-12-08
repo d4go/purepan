@@ -278,6 +278,10 @@ fn default_close_behavior() -> CloseBehavior {
     CloseBehavior::Close
 }
 
+fn default_check_update_on_startup() -> bool {
+    true
+}
+
 impl Default for CloseBehavior {
     fn default() -> Self {
         CloseBehavior::Close
@@ -306,6 +310,9 @@ pub struct UiConfig {
     /// 外观主题(亮色 / 深色 / 跟随系统)
     #[serde(default)]
     pub theme: ThemeSetting,
+    /// 启动后是否自动检查更新
+    #[serde(default = "default_check_update_on_startup")]
+    pub check_update_on_startup: bool,
 }
 
 impl Default for UiConfig {
@@ -313,6 +320,7 @@ impl Default for UiConfig {
         Self {
             close_behavior: default_close_behavior(),
             theme: ThemeSetting::default(),
+            check_update_on_startup: default_check_update_on_startup(),
         }
     }
 }
