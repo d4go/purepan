@@ -660,22 +660,33 @@ mod tests {
 
     #[test]
     fn test_chunk_calculation() {
-        // 测试完整分片
-        let manager = ChunkManager::new(100, 10, Uid::default());
+        const MB: u64 = 1024 * 1024;
+
+        // 测试完整分片（总大小需超过小文件单分片阈值）
+        let manager = ChunkManager::new(100 * MB, 10 * MB, Uid::default());
         assert_eq!(manager.chunk_count(), 10);
-        assert_eq!(manager.chunks[0].range, 0..10);
-        assert_eq!(manager.chunks[9].range, 90..100);
+        assert_eq!(manager.chunks[0].range, 0..10 * MB);
+        assert_eq!(manager.chunks[9].range, 90 * MB..100 * MB);
 
         // 测试不完整分片
-        let manager = ChunkManager::new(105, 10, Uid::default());
+        let manager = ChunkManager::new(105 * MB, 10 * MB, Uid::default());
         assert_eq!(manager.chunk_count(), 11);
-        assert_eq!(manager.chunks[10].range, 100..105);
-        assert_eq!(manager.chunks[10].size(), 5);
+        assert_eq!(manager.chunks[10].range, 100 * MB..105 * MB);
+        assert_eq!(manager.chunks[10].size(), 5 * MB);
+    }
+
+    #[test]
+    fn test_small_file_uses_single_chunk() {
+        let total = SMALL_FILE_SINGLE_CHUNK_THRESHOLD;
+        let manager = ChunkManager::new(total, 1024 * 1024, Uid::default());
+        assert_eq!(manager.chunk_count(), 1);
+        assert_eq!(manager.chunks[0].range, 0..total);
     }
 
     #[test]
     fn test_progress_calculation() {
-        let mut manager = ChunkManager::new(1000, 100, Uid::default());
+        const MB: u64 = 1024 * 1024;
+        let mut manager = ChunkManager::new(1000 * MB, 100 * MB, Uid::default());
         assert_eq!(manager.progress(), 0.0);
 
         // 完成前5个分片
@@ -683,7 +694,7 @@ mod tests {
             manager.mark_completed(i);
         }
         assert_eq!(manager.completed_count(), 5);
-        assert_eq!(manager.downloaded_bytes(), 500);
+        assert_eq!(manager.downloaded_bytes(), 500 * MB);
         assert_eq!(manager.progress(), 50.0);
 
         // 完成所有分片
@@ -696,7 +707,8 @@ mod tests {
 
     #[test]
     fn test_next_pending() {
-        let mut manager = ChunkManager::new(300, 100, Uid::default());
+        const MB: u64 = 1024 * 1024;
+        let mut manager = ChunkManager::new(300 * MB, 100 * MB, Uid::default());
 
         let chunk1 = manager.next_pending();
         assert!(chunk1.is_some());
@@ -711,7 +723,8 @@ mod tests {
 
     #[test]
     fn test_reset() {
-        let mut manager = ChunkManager::new(300, 100, Uid::default());
+        const MB: u64 = 1024 * 1024;
+        let mut manager = ChunkManager::new(300 * MB, 100 * MB, Uid::default());
 
         // 完成所有分片
         for i in 0..3 {
