@@ -198,8 +198,59 @@ jobs:
         shell: bash
         run: |
           git fetch --tags --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
-          git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" > release-body.md
+          git tag -l --format='%(contents:body)' "${GITHUB_REF_NAME}" > release-body.md
           cat release-body.md
+
+      - name: Generate update manifest
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          pattern = re.compile(
+              r"^PurePan-[^-]+-(windows|macos|linux)-(x64|arm64)(?:-setup\.exe|\.zip|\.tar\.gz)$"
+          )
+
+          assets = {}
+          for path in sorted(Path("dist").iterdir()):
+              m = pattern.match(path.name)
+              if not m:
+                  continue
+              digest = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      digest.update(chunk)
+              assets[f"{m.group(1)}-{m.group(2)}"] = {
+                  "name": path.name,
+                  "url": f"{base}/{path.name}",
+                  "sha256": digest.hexdigest(),
+                  "size": path.stat().st_size,
+              }
+
+          expected = {"windows-x64", "linux-x64", "linux-arm64", "macos-arm64", "macos-x64"}
+          missing = sorted(expected - assets.keys())
+          if missing:
+              raise SystemExit(
+                  "更新清单缺少平台产物: "
+                  + ", ".join(missing)
+                  + "；请检查产物命名与清单正则"
+              )
+
+          manifest = {
+              "version": tag.lstrip("v"),
+              "notes": Path("release-body.md").read_text(encoding="utf-8").strip(),
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "assets": assets,
+          }
+          Path("dist/latest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

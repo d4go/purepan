@@ -22,6 +22,7 @@ use crate::api::{self, ApiClient};
 use crate::backend_embed::BackendStatus;
 use crate::bridge::{ConnectionState, EventHub, ToastKind, UiEvent};
 use crate::components::dialogs::transfer_dialog::TransferDialog;
+use crate::components::dialogs::update_dialog::UpdateDialog;
 use crate::components::app_sidebar::{self, Nav, StorageStatus};
 use crate::components::{app_title_bar, toast};
 use crate::design::{self, radius};
@@ -53,6 +54,7 @@ pub struct AppController {
     storage_uid: Option<u64>,
     storage: StorageStatus,
     storage_task: Option<Task<()>>,
+    update_checked: bool,
     _storage_account_subscription: Subscription,
     _pump: Task<()>,
     _clipboard: Task<()>,
@@ -140,6 +142,7 @@ impl AppController {
             storage_uid: None,
             storage: StorageStatus::Unavailable,
             storage_task: None,
+            update_checked: false,
             _storage_account_subscription: storage_account_subscription,
             _pump: pump,
             _clipboard: clipboard,
@@ -350,6 +353,9 @@ impl AppController {
                 } else {
                     Screen::Login
                 };
+                if screen == Screen::Main {
+                    this.spawn_update_check(cx);
+                }
                 if this.window.is_some() {
                     this.transition(screen, cx);
                     None
@@ -367,6 +373,48 @@ impl AppController {
                     let _ = controller.update(cx, |c, _| c.window = Some(handle));
                 });
             }
+        })
+        .detach();
+    }
+
+    /// 进入主界面后静默检查一次更新:延迟 10s 避开启动高峰,有新版本才弹窗,失败无感。
+    fn spawn_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.update_checked {
+            return;
+        }
+        self.update_checked = true;
+        let (rt, api) = (self.rt.clone(), self.api.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(10))
+                .await;
+            let a = api.clone();
+            let enabled = api::call_api(&rt, move || async move { a.get_config().await })
+                .await
+                .map(|c| c.ui.check_update_on_startup)
+                .unwrap_or(true);
+            if !enabled {
+                return;
+            }
+            let a = api.clone();
+            let version = env!("CARGO_PKG_VERSION").to_string();
+            let Ok(result) =
+                api::call_api(&rt, move || async move { a.check_update(version).await }).await
+            else {
+                return;
+            };
+            if !result.has_update {
+                return;
+            }
+            let _ = this.update(cx, move |this, cx| {
+                let Some(handle) = this.window else { return };
+                let _ = handle.update(cx, |_, window, cx| {
+                    let dialog = cx.new(|_| UpdateDialog::with_result(result));
+                    window.open_dialog(cx, move |d, _, _| {
+                        d.title("发现新版本").width(px(520.)).child(dialog.clone())
+                    });
+                });
+            });
         })
         .detach();
     }
@@ -459,6 +507,9 @@ impl AppController {
         }
         let old_screen = self.screen;
         self.screen = screen;
+        if screen == Screen::Main {
+            self.spawn_update_check(cx);
+        }
         // 引导阶段窗口尚未创建:由引导任务按最终屏幕直接开窗
         if self.window.is_none() {
             cx.notify();

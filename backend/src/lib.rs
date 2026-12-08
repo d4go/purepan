@@ -52,6 +52,9 @@ pub mod web_auth;
 // 🔥 分享同步模块（订阅第三方分享并持续同步）
 pub mod share_sync;
 
+// 应用内更新（检测 / 下载校验 / 替换安装并重启）
+pub mod update;
+
 // 🔥 服务器启动模块（可被独立二进制和 Tauri 应用共用）
 pub mod server_setup;
 

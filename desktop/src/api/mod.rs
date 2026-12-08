@@ -11,6 +11,7 @@ pub mod local_files;
 pub mod share;
 pub mod share_sync;
 pub mod transfer;
+pub mod update;
 pub mod upload;
 
 use std::future::Future;

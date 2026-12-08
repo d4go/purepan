@@ -3,6 +3,7 @@
 use crate::auth::constants::*;
 use crate::auth::{QRCode, QRCodeStatus, UserAuth};
 use crate::common::ProxyConfig;
+use crate::common::redact_secrets;
 use anyhow::{Context, Result};
 use reqwest::Client;
 use serde_json::Value;
@@ -90,7 +91,7 @@ impl QRCodeAuth {
     ///
     /// 返回: UserAuth (包含完整的用户信息)
     async fn confirm_qrcode_login(&self, v_code: &str, _sign: &str) -> Result<UserAuth> {
-        info!("调用确认登录接口，v = {}", v_code);
+        info!("调用确认登录接口（v 长度={}）", v_code.len());
 
         // 构建确认登录接口URL
         let timestamp = chrono::Utc::now().timestamp_millis();
@@ -107,7 +108,10 @@ impl QRCodeAuth {
             timestamp
         );
 
-        debug!("确认登录URL: {}", url);
+        debug!(
+            "确认登录URL: {}",
+            url.split('?').next().unwrap_or(&url)
+        );
 
         // 调用接口
         let resp = self
@@ -143,7 +147,7 @@ impl QRCodeAuth {
         // 遍历所有的 Set-Cookie 响应头
         for cookie_header in resp.headers().get_all("set-cookie") {
             let cookie_str = cookie_header.to_str().unwrap_or("");
-            info!("  Set-Cookie: {}", cookie_str);
+            info!("  Set-Cookie: {}", redact_secrets(cookie_str));
 
             // 提取 Cookie 的 name=value 部分 (第一个分号之前)
             if let Some(semicolon_pos) = cookie_str.find(';') {
@@ -209,7 +213,7 @@ impl QRCodeAuth {
         }
 
         info!("Cookie 提取结果:");
-        info!("  BDUSS: {}...", &bduss[..20.min(bduss.len())]);
+        info!("  BDUSS: 已获取 (len={})", bduss.len());
         info!(
             "  STOKEN: {}",
             if !stoken.is_empty() {
@@ -328,7 +332,7 @@ impl QRCodeAuth {
         info!("获取二维码 sign 的响应头:");
         for cookie_header in resp.headers().get_all("set-cookie") {
             if let Ok(cookie_str) = cookie_header.to_str() {
-                info!("  Set-Cookie: {}", cookie_str);
+                info!("  Set-Cookie: {}", redact_secrets(cookie_str));
 
                 // 提取 BAIDUID
                 if cookie_str.contains("BAIDUID=") {
@@ -336,10 +340,7 @@ impl QRCodeAuth {
                         let value_part = &cookie_str[start + 8..]; // "BAIDUID=" 长度为 8
                         if let Some(end) = value_part.find(';') {
                             let baiduid_value = value_part[..end].to_string();
-                            info!(
-                                "提取到 BAIDUID: {}...",
-                                &baiduid_value[..20.min(baiduid_value.len())]
-                            );
+                            info!("提取到 BAIDUID (len={})", baiduid_value.len());
                             *self.baiduid.lock().unwrap() = Some(baiduid_value);
                         }
                     }
@@ -466,7 +467,10 @@ impl QRCodeAuth {
 
         // 打印响应头，查看是否有 Set-Cookie
         if let Some(cookies) = resp.headers().get("set-cookie") {
-            info!("响应中的 Set-Cookie: {:?}", cookies);
+            info!(
+                "响应中的 Set-Cookie: {}",
+                redact_secrets(&format!("{:?}", cookies))
+            );
         }
 
         let json: Value = resp
@@ -474,29 +478,23 @@ impl QRCodeAuth {
             .await
             .context("Failed to parse status response")?;
 
-        // 打印完整的响应内容，用于调试
+        // 打印响应摘要（channel_v 内的 v 是换取 BDUSS 的凭据，不入日志）
         info!(
-            "轮询接口返回: {}",
-            serde_json::to_string_pretty(&json).unwrap_or_default()
+            "轮询接口返回: errno={}, channel_v 长度={}",
+            json["errno"],
+            json["channel_v"].as_str().map(|s| s.len()).unwrap_or(0)
         );
 
         // 解析 channel_v 中的状态
         // channel_v 是一个 JSON 字符串，需要再次解析
         let channel_v_str = json["channel_v"].as_str().unwrap_or("{}");
 
-        info!("channel_v 原始字符串: {}", channel_v_str);
-
         let channel_v: Value =
             serde_json::from_str(channel_v_str).unwrap_or_else(|_| serde_json::json!({}));
 
         let status = channel_v["status"].as_i64().unwrap_or(0);
         let v_code = channel_v["v"].as_str().unwrap_or("");
-        info!(
-            "扫码状态: status = {}, v = {}, 完整 channel_v: {}",
-            status,
-            v_code,
-            serde_json::to_string_pretty(&channel_v).unwrap_or_default()
-        );
+        info!("扫码状态: status = {}, v 长度 = {}", status, v_code.len());
 
         // 判断登录状态的正确逻辑：
         // 1. status = 0 且没有 v 字段 → 等待扫码
@@ -505,7 +503,7 @@ impl QRCodeAuth {
 
         if !v_code.is_empty() {
             // 有 v 字段，说明用户已确认登录
-            info!("用户确认登录成功，v = {}", v_code);
+            info!("用户确认登录成功（v 长度={}）", v_code.len());
 
             // 调用确认登录接口，获取真正的 BDUSS 和用户信息
             match self.confirm_qrcode_login(v_code, sign).await {

@@ -24,6 +24,7 @@ pub mod local_files;
 pub mod share;
 pub mod share_sync;
 pub mod transfer;
+pub mod update;
 pub mod upload;
 
 /// 进程内调用错误：`code` 与旧 HTTP 信封/状态码对齐，供视图分支（如 errno 132）。

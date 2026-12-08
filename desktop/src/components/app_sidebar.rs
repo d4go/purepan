@@ -9,8 +9,8 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, ease_in_out, px,
-    relative,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, ease_in_out, img,
+    px, relative,
 };
 use purepan_backend::netdisk::StorageQuota;
 
@@ -124,6 +124,19 @@ where
                 .children(group.iter().copied().map(&nav_item))
         }));
 
+    let brand = h_flex()
+        .items_center()
+        .gap(space::SM)
+        .px(space::MD)
+        .child(img(util::app_logo()).size(px(28.)).rounded(radius::SM))
+        .child(
+            div()
+                .text_size(font::SM)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.muted)
+                .child("PurePan"),
+        );
+
     v_flex()
         .w(px(220.))
         .h_full()
@@ -144,6 +157,7 @@ where
         })
         .pb(space::XL)
         .gap(space::XL)
+        .child(brand)
         .child(nav_groups)
         .child(
             v_flex()

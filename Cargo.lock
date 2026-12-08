@@ -5743,6 +5743,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha1",
@@ -5768,7 +5769,7 @@ dependencies = [
 
 [[package]]
 name = "purepan-desktop"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "async-channel",
