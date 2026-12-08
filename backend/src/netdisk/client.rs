@@ -4,6 +4,7 @@ use crate::auth::constants::USER_AGENT as WEB_USER_AGENT; // 导入登录时的 
 use crate::auth::constants::{API_QUOTA, API_USER_INFO, BAIDU_APP_ID, CLIENT_TYPE, USER_AGENT};
 use crate::auth::UserAuth;
 use crate::common::ProxyConfig;
+use crate::common::redact_secrets;
 use crate::netdisk::{
     CreateFileResponse, FileListResponse, FileManagerResponse, FileManagerTaskQueryResponse,
     FileOperationErrorPayload, FileOperationItem, FileOperationOutcome, FileOperationSuccess,
@@ -251,7 +252,7 @@ impl NetdiskClient {
         self.record_proxy_result(&Err(error));
     }
 
-    /// 打印 Cookie Jar 中的 Cookie（用于调试）
+    /// 打印 Cookie Jar 中的 Cookie 名称与值长度（值不落日志）
     fn debug_print_cookies(&self, context: &str) {
         let url = "https://pan.baidu.com".parse::<reqwest::Url>().unwrap();
         let cookies = self.cookie_jar.cookies(&url);
@@ -259,15 +260,9 @@ impl NetdiskClient {
         if let Some(cookie_header) = cookies {
             if let Ok(cookie_str) = cookie_header.to_str() {
                 info!("Cookie Jar 内容 [{}]:", context);
-                // 按分号分割并打印每个 Cookie
                 for cookie in cookie_str.split("; ") {
-                    if cookie.split_once('=').is_some() {
-                        // 对于敏感 Cookie，只显示名称和值的前几个字符
-                        if cookie.len() > 50 {
-                            info!("  {}...", &cookie[..50]);
-                        } else {
-                            info!("  {}", cookie);
-                        }
+                    if let Some((name, value)) = cookie.split_once('=') {
+                        info!("  {} (len={})", name, value.len());
                     }
                 }
                 info!("  总共 {} 个 Cookie", cookie_str.split("; ").count());
@@ -339,7 +334,7 @@ impl NetdiskClient {
                         .unwrap_or("<missing>");
                     if step.contains("/disk/home") {
                         info!(
-                            "{}: 请求头快照 -> UA={}, Referer={}, Cookie={}...",
+                            "{}: 请求头快照 -> UA={}, Referer={}, Cookie 名称=[{}]",
                             step,
                             ua,
                             referer,
@@ -347,7 +342,12 @@ impl NetdiskClient {
                                 .headers()
                                 .get("Cookie")
                                 .and_then(|v| v.to_str().ok())
-                                .map(|v| v.chars().take(120).collect::<String>())
+                                .map(|v| {
+                                    v.split("; ")
+                                        .filter_map(|c| c.split_once('=').map(|(n, _)| n))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                })
                                 .unwrap_or_else(|| "<missing>".to_string())
                         );
                     } else {
@@ -403,17 +403,9 @@ impl NetdiskClient {
                 if let Ok(s) = ck.to_str() {
                     let mut parts = s.split(';');
                     let kv = parts.next().unwrap_or("unknown");
-                    let (name, value_preview) = if let Some((n, v)) = kv.split_once('=') {
-                        (
-                            n,
-                            if v.len() > 60 {
-                                format!("{}...", &v[..60])
-                            } else {
-                                v.to_string()
-                            },
-                        )
-                    } else {
-                        (kv, "<no-value>".to_string())
+                    let (name, value_len) = match kv.split_once('=') {
+                        Some((n, v)) => (n, v.len()),
+                        None => (kv, 0),
                     };
 
                     let mut domain = "<none>";
@@ -435,30 +427,29 @@ impl NetdiskClient {
 
                     count += 1;
                     info!(
-                        "{}: Set-Cookie[{}] {}={} (domain={}, path={}, expires={})",
-                        step, count, name, value_preview, domain, path, expires
+                        "{}: Set-Cookie[{}] {} (len={}) (domain={}, path={}, expires={})",
+                        step, count, name, value_len, domain, path, expires
                     );
 
-                    if name.eq_ignore_ascii_case("BDUSS") && value_preview.trim().is_empty() {
-                        warn!("{}: 收到清空 BDUSS 的 Set-Cookie！完整内容: {}", step, s);
+                    if name.eq_ignore_ascii_case("BDUSS") && value_len == 0 {
+                        warn!("{}: 收到清空 BDUSS 的 Set-Cookie", step);
                     }
 
                     if name == "PANPSC" {
                         if let Some((_, full_value)) = kv.split_once('=') {
                             if full_value.is_empty() {
-                                warn!("{}: PANPSC Cookie 值为空！完整 Set-Cookie: {}", step, s);
+                                warn!("{}: PANPSC Cookie 值为空", step);
                             } else {
                                 let mut panpsc = panpsc_storage.lock().await;
                                 *panpsc = Some(full_value.to_string());
                                 info!(
-                                    "{}: 提取到 PANPSC Cookie 值 (长度={}): {}...",
+                                    "{}: 提取到 PANPSC Cookie (len={})",
                                     step,
-                                    full_value.len(),
-                                    &full_value[..full_value.len().min(20)]
+                                    full_value.len()
                                 );
                             }
                         } else {
-                            warn!("{}: PANPSC Set-Cookie 格式错误，未找到 '=': {}", step, s);
+                            warn!("{}: PANPSC Set-Cookie 格式错误，未找到 '='", step);
                         }
                     }
                 }
@@ -475,7 +466,7 @@ impl NetdiskClient {
 
             // 打印 /api/loginStatus 的完整响应
             if step.contains("/api/loginStatus") {
-                info!("{}: 完整响应内容: {}", step, body);
+                info!("{}: 完整响应内容: {}", step, redact_secrets(&body));
             }
 
             // 若返回登录页则说明 BDUSS 失效
@@ -531,7 +522,7 @@ impl NetdiskClient {
 
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body2) {
             if let Some(bdstoken) = json["login_info"]["bdstoken"].as_str() {
-                info!("步骤 2/4: loginStatus 返回 bdstoken = {}", bdstoken);
+                info!("步骤 2/4: loginStatus 返回 bdstoken（长度={}）", bdstoken.len());
                 let mut cached = self.bdstoken.lock().await;
                 *cached = Some(bdstoken.to_string());
             } else {
@@ -568,7 +559,7 @@ impl NetdiskClient {
         // 提取 bdstoken
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body3) {
             if let Some(bdstoken) = json["result"]["bdstoken"].as_str() {
-                info!("步骤 3/4: 成功获取 bdstoken = {}", bdstoken);
+                info!("步骤 3/4: 成功获取 bdstoken（长度={}）", bdstoken.len());
                 let mut cached = self.bdstoken.lock().await;
                 *cached = Some(bdstoken.to_string());
             } else {
@@ -794,7 +785,10 @@ impl NetdiskClient {
             .await
             .context("fetch_bdstoken: 读取响应失败")?;
 
-        info!("fetch_bdstoken: /api/loginStatus 响应 = {}", body);
+        info!(
+            "fetch_bdstoken: /api/loginStatus 响应 = {}",
+            redact_secrets(&body)
+        );
 
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
             if let Some(token) = json["login_info"]["bdstoken"].as_str() {
@@ -827,7 +821,10 @@ impl NetdiskClient {
             .await
             .context("fetch_bdstoken: 读取 gettemplatevariable 响应失败")?;
 
-        info!("fetch_bdstoken: /api/gettemplatevariable 响应 = {}", body2);
+        info!(
+            "fetch_bdstoken: /api/gettemplatevariable 响应 = {}",
+            redact_secrets(&body2)
+        );
 
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body2) {
             if let Some(token) = json["result"]["bdstoken"].as_str() {
@@ -1301,7 +1298,7 @@ impl NetdiskClient {
 
         debug!("Locate 请求 URL: {}", url);
         debug!("UID: {}", self.uid());
-        debug!("BDUSS: {}...", &self.bduss()[..20.min(self.bduss().len())]);
+        debug!("BDUSS 长度: {}", self.bduss().len());
 
         // 4. 发送 POST 请求
         let response = match self
@@ -1329,7 +1326,7 @@ impl NetdiskClient {
 
         // 5. 检查响应状态
         if !status.is_success() {
-            let error_text = response.text().await.unwrap_or_default();
+            let error_text = redact_secrets(&response.text().await.unwrap_or_default());
             error!(
                 "HTTP 请求失败: status={}, path={}, 响应: {}",
                 status, path, error_text
@@ -1346,14 +1343,14 @@ impl NetdiskClient {
             }
         };
 
-        debug!("响应内容: {}", response_text);
+        debug!("响应内容: {}", redact_secrets(&response_text));
 
         let json: serde_json::Value = match serde_json::from_str(&response_text) {
             Ok(j) => j,
             Err(e) => {
                 error!(
                     "解析 JSON 响应失败: path={}, 错误: {}, 响应: {}",
-                    path, e, response_text
+                    path, e, redact_secrets(&response_text)
                 );
                 return Err(e).context("解析 JSON 响应失败");
             }
@@ -1384,7 +1381,7 @@ impl NetdiskClient {
             None => {
                 error!(
                     "响应中没有 urls 字段: path={}, JSON: {}",
-                    path, response_text
+                    path, redact_secrets(&response_text)
                 );
                 anyhow::bail!("响应中没有 urls 字段");
             }
@@ -1393,7 +1390,7 @@ impl NetdiskClient {
         if urls.is_empty() {
             error!(
                 "未找到可用的下载链接: path={}, 响应: {}",
-                path, response_text
+                path, redact_secrets(&response_text)
             );
             anyhow::bail!("未找到可用的下载链接");
         }
@@ -1536,7 +1533,7 @@ impl NetdiskClient {
         let status = response.status();
         let response_text = response.text().await.context("读取创建文件响应失败")?;
 
-        info!("创建文件响应: status={}, body={}", status, response_text);
+        info!("创建文件响应: status={}, body={}", status, redact_secrets(&response_text));
 
         let rapid_response: RapidUploadResponse =
             serde_json::from_str(&response_text).context("解析创建文件响应失败")?;
@@ -1614,7 +1611,7 @@ impl NetdiskClient {
 
         debug!(
             "locate_upload 响应: status={}, body={}",
-            status, response_text
+            status, redact_secrets(&response_text)
         );
 
         let locate_response: crate::netdisk::LocateUploadResponse =
@@ -1699,7 +1696,7 @@ impl NetdiskClient {
         let status = response.status();
         let response_text = response.text().await.context("读取预创建响应失败")?;
 
-        debug!("预创建响应: status={}, body={}", status, response_text);
+        debug!("预创建响应: status={}, body={}", status, redact_secrets(&response_text));
 
         let precreate_response: PrecreateResponse =
             serde_json::from_str(&response_text).context("解析预创建响应失败")?;
@@ -1803,13 +1800,13 @@ impl NetdiskClient {
 
         debug!(
             "上传分片响应: part={}, status={}, body={}",
-            part_seq, status, response_text
+            part_seq, status, redact_secrets(&response_text)
         );
 
         // 先检查 HTTP 状态码，非 2xx 直接返回可重试/不可重试错误
         // 避免对 HTML 错误页等非 JSON 响应进行解析导致误导性错误信息
         if !status.is_success() {
-            let truncated_body: String = response_text.chars().take(200).collect();
+            let truncated_body: String = redact_secrets(&response_text).chars().take(200).collect();
             let error_msg = format!(
                 "上传分片HTTP错误: part={}, status={}, body={}",
                 part_seq, status, truncated_body
@@ -1822,7 +1819,7 @@ impl NetdiskClient {
             .with_context(|| {
                 format!(
                     "解析上传分片响应失败: status={}, body={}",
-                    status, response_text
+                    status, redact_secrets(&response_text)
                 )
             })?;
 
@@ -2070,7 +2067,7 @@ impl NetdiskClient {
         let status = response.status();
         let response_text = response.text().await.context("读取创建文件夹响应失败")?;
 
-        info!("创建文件夹响应: status={}, body={}", status, response_text);
+        info!("创建文件夹响应: status={}, body={}", status, redact_secrets(&response_text));
 
         // 解析响应
         #[derive(Debug, serde::Deserialize)]
@@ -2412,7 +2409,7 @@ impl NetdiskClient {
             .context("验证提取码请求失败")?;
 
         let response_text = response.text().await.context("读取验证响应失败")?;
-        debug!("验证提取码响应: {}", response_text);
+        debug!("验证提取码响应: {}", redact_secrets(&response_text));
 
         let json: Value = serde_json::from_str(&response_text).context("解析验证响应失败")?;
 
@@ -2420,10 +2417,7 @@ impl NetdiskClient {
 
         if errno == 0 {
             let randsk = json["randsk"].as_str().unwrap_or_default().to_string();
-            info!(
-                "提取码验证成功，获取到randsk: {}...",
-                &randsk[..randsk.len().min(20)]
-            );
+            info!("提取码验证成功，获取到 randsk（长度={}）", randsk.len());
 
             // 将 randsk 保存到 Cookie 中
             // 这样后续的转存请求可以从 Cookie 中读取 randsk
@@ -2524,7 +2518,7 @@ impl NetdiskClient {
             .context("获取分享文件列表失败")?;
 
         let response_text = response.text().await.context("读取文件列表响应失败")?;
-        info!("文件列表响应: {}", response_text);
+        info!("文件列表响应: {}", redact_secrets(&response_text));
 
         let json: Value = serde_json::from_str(&response_text).context("解析文件列表响应失败")?;
 
@@ -2685,7 +2679,7 @@ impl NetdiskClient {
             .context("获取分享子目录文件列表失败")?;
 
         let response_text = response.text().await.context("读取子目录文件列表响应失败")?;
-        debug!("子目录文件列表响应: {}", response_text);
+        debug!("子目录文件列表响应: {}", redact_secrets(&response_text));
 
         let json: Value = serde_json::from_str(&response_text).context("解析子目录文件列表响应失败")?;
 
@@ -2841,7 +2835,7 @@ impl NetdiskClient {
         };
 
         let response_text = response.text().await.context("读取转存响应失败")?;
-        info!("转存响应: {}", response_text);
+        info!("转存响应: {}", redact_secrets(&response_text));
 
         let json: Value = serde_json::from_str(&response_text).context("解析转存响应失败")?;
 
@@ -2958,7 +2952,7 @@ impl NetdiskClient {
                 success: false,
                 transferred_paths: vec![],
                 from_paths: vec![],
-                error: Some(format!("转存失败: {}", response_text)),
+                error: Some(format!("转存失败: {}", redact_secrets(&response_text))),
                 transferred_fs_ids: vec![],
             })
         } else if errno == 4 {
@@ -3003,7 +2997,7 @@ impl NetdiskClient {
                 success: false,
                 transferred_paths: vec![],
                 from_paths: vec![],
-                error: Some(format!("转存失败: {}", response_text)),
+                error: Some(format!("转存失败: {}", redact_secrets(&response_text))),
                 transferred_fs_ids: vec![],
             })
         }
@@ -3111,7 +3105,7 @@ impl NetdiskClient {
             };
 
             let response_text = response.text().await.context("读取任务查询响应失败")?;
-            debug!("任务查询响应 (尝试 {}): {}", attempt, response_text);
+            debug!("任务查询响应 (尝试 {}): {}", attempt, redact_secrets(&response_text));
 
             let json: Value = serde_json::from_str(&response_text).context("解析任务查询响应失败")?;
 
@@ -3124,7 +3118,7 @@ impl NetdiskClient {
                 return Err(anyhow::anyhow!(
                         "任务查询 API 错误: errno={}, response={}",
                         errno,
-                        response_text
+                        redact_secrets(&response_text)
                     ));
             }
 
@@ -3144,7 +3138,7 @@ impl NetdiskClient {
                 return Err(anyhow::anyhow!(
                         "异步转存任务失败: task_errno={}, response={}",
                         task_errno,
-                        response_text
+                        redact_secrets(&response_text)
                     ));
             }
 
@@ -3195,7 +3189,7 @@ impl NetdiskClient {
                     // 任务失败
                     return Err(anyhow::anyhow!(
                             "异步转存任务失败: status=failed, response={}",
-                            response_text
+                            redact_secrets(&response_text)
                         ));
                 }
                 "running" => {
@@ -3362,7 +3356,7 @@ impl NetdiskClient {
         let status = response.status();
         let response_text = response.text().await.context("读取磁力链接信息响应失败")?;
 
-        info!("查询磁力链接信息响应: status={}, body={}", status, response_text);
+        info!("查询磁力链接信息响应: status={}, body={}", status, redact_secrets(&response_text));
 
         // 解析响应，提取文件数量
         let json: serde_json::Value =
@@ -3457,7 +3451,7 @@ impl NetdiskClient {
         let status = response.status();
         let response_text = response.text().await.context("读取添加任务响应失败")?;
 
-        info!("添加离线任务响应: status={}, body={}", status, response_text);
+        info!("添加离线任务响应: status={}, body={}", status, redact_secrets(&response_text));
 
         let api_response: crate::netdisk::cloud_dl::BaiduAddTaskResponse =
             serde_json::from_str(&response_text).context("解析添加任务响应失败")?;
@@ -3534,14 +3528,14 @@ impl NetdiskClient {
 
         debug!(
             "查询离线任务列表响应: status={}, body={}",
-            status_code, response_text
+            status_code, redact_secrets(&response_text)
         );
 
         let api_response: crate::netdisk::cloud_dl::BaiduListTaskResponse =
             serde_json::from_str(&response_text).map_err(|e| {
                 error!(
                     "解析任务列表响应失败: error={}, response_text={}",
-                    e, response_text
+                    e, redact_secrets(&response_text)
                 );
                 anyhow::anyhow!("解析任务列表响应失败: {}", e)
             })?;
@@ -3614,7 +3608,7 @@ impl NetdiskClient {
 
         info!(
             "查询离线任务详情响应: status={}, body={}",
-            status, response_text
+            status, redact_secrets(&response_text)
         );
 
         let api_response: crate::netdisk::cloud_dl::BaiduQueryTaskResponse =
@@ -3686,7 +3680,7 @@ impl NetdiskClient {
 
         debug!(
             "取消离线任务响应: status={}, body={}",
-            status, response_text
+            status, redact_secrets(&response_text)
         );
 
         let api_response: crate::netdisk::cloud_dl::BaiduOperationResponse =
@@ -3738,7 +3732,7 @@ impl NetdiskClient {
 
         info!(
             "删除离线任务响应: status={}, body={}",
-            status, response_text
+            status, redact_secrets(&response_text)
         );
 
         let api_response: crate::netdisk::cloud_dl::BaiduOperationResponse =
@@ -3781,7 +3775,7 @@ impl NetdiskClient {
 
         debug!(
             "清空离线任务响应: status={}, body={}",
-            status, response_text
+            status, redact_secrets(&response_text)
         );
 
         let api_response: crate::netdisk::cloud_dl::BaiduClearTaskResponse =
@@ -3860,7 +3854,7 @@ impl NetdiskClient {
 
         info!(
             "创建分享链接响应: status={}, body={}",
-            status, response_text
+            status, redact_secrets(&response_text)
         );
 
         let share_response: crate::netdisk::ShareSetResponse =
@@ -3917,7 +3911,7 @@ impl NetdiskClient {
         let status = response.status();
         let response_text = response.text().await.context("读取取消分享响应失败")?;
 
-        info!("取消分享响应: status={}, body={}", status, response_text);
+        info!("取消分享响应: status={}, body={}", status, redact_secrets(&response_text));
 
         let cancel_response: crate::netdisk::ShareCancelResponse =
             serde_json::from_str(&response_text).context("解析取消分享响应失败")?;
@@ -3969,7 +3963,7 @@ impl NetdiskClient {
         let response_text = response.text().await.context("读取分享列表响应失败")?;
 
         // 临时使用 info 级别日志查看响应内容
-        info!("获取分享列表响应: status={}, body={}", status, response_text);
+        info!("获取分享列表响应: status={}, body={}", status, redact_secrets(&response_text));
 
         let list_response: crate::netdisk::ShareListResponse =
             serde_json::from_str(&response_text).context("解析分享列表响应失败")?;
@@ -4031,7 +4025,7 @@ impl NetdiskClient {
 
         debug!(
             "获取分享详情响应: status={}, body={}",
-            status, response_text
+            status, redact_secrets(&response_text)
         );
 
         let mut info_response: crate::netdisk::ShareSURLInfoResponse =
@@ -4149,7 +4143,7 @@ impl NetdiskClient {
 
         info!(
             "删除文件响应: status={}, body={}",
-            status, response_text
+            status, redact_secrets(&response_text)
         );
 
         // 解析响应
@@ -4474,7 +4468,7 @@ impl NetdiskClient {
             .text()
             .await
             .context(format!("读取 filemanager {} 响应失败", opera))?;
-        let safe_body = redact_authwidget_in_body(&response_text);
+        let safe_body = redact_secrets(&response_text);
         info!("filemanager {} 响应: status={}, body={}", opera, status, safe_body);
 
         Ok(response_text)
@@ -4488,7 +4482,7 @@ impl NetdiskClient {
     /// - `errno == 0 && taskid != 0` → 进入 `query_filemanager_task` 轮询
     async fn handle_filemanager_result(&self, body: &str) -> Result<FileOperationOutcome> {
         let resp: FileManagerResponse = serde_json::from_str(body)
-            .with_context(|| format!("解析 filemanager 响应失败: body={}", redact_authwidget_in_body(body)))?;
+            .with_context(|| format!("解析 filemanager 响应失败: body={}", redact_secrets(body)))?;
 
         if resp.errno != 0 {
             let message = if !resp.errmsg.is_empty() {
@@ -4599,7 +4593,7 @@ impl NetdiskClient {
                 .text()
                 .await
                 .context("读取 filemanager taskquery 响应失败")?;
-            let safe_body = redact_authwidget_in_body(&body);
+            let safe_body = redact_secrets(&body);
             debug!("filemanager taskquery 响应 (尝试 {}): {}", attempt, safe_body);
 
             let parsed: FileManagerTaskQueryResponse = serde_json::from_str(&body).with_context(|| {
@@ -4756,22 +4750,6 @@ pub fn validate_filename(name: &str) -> Result<(), String> {
         return Err(format!("名称不能使用系统保留词: {}", stem));
     }
     Ok(())
-}
-
-/// 脱敏响应 body 中的 `authwidget.safesign` / `safetpl` / `saferand` 后再入日志
-///
-/// 使用规约：所有可能含 `authwidget` 的接口（filemanager、share/taskquery 等）的
-/// raw body 在进入 `info!` / `debug!` / `anyhow::Context::with_context` 之前必须先经过本函数。
-pub fn redact_authwidget_in_body(body: &str) -> String {
-    if !body.contains("authwidget") {
-        return body.to_string();
-    }
-    // 静态正则缓存，避免日志路径热点上重复编译。本项目当前 rustc 1.80+ 可用 LazyLock。
-    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#""(safesign|safetpl|saferand)"\s*:\s*"[^"]*""#)
-            .expect("redact regex 静态字面量不会编译失败")
-    });
-    RE.replace_all(body, r#""$1":"<redacted>""#).to_string()
 }
 
 #[cfg(test)]
@@ -5544,7 +5522,7 @@ mod transfer_preservation_tests {
     use crate::netdisk::{
         FileManagerResponse, FileManagerTaskQueryResponse,
     };
-    use crate::netdisk::client::{redact_authwidget_in_body, validate_filename};
+    use crate::netdisk::client::validate_filename;
 
     #[test]
     fn test_filemanager_response_parse_taskid_number() {
@@ -5725,23 +5703,6 @@ mod transfer_preservation_tests {
                 name
             );
         }
-    }
-
-    #[test]
-    fn test_redact_authwidget_in_body_basic() {
-        let body = r#"{"errno":132,"authwidget":{"saferand":"r1","safesign":"sig123","safetpl":"tplA"}}"#;
-        let red = redact_authwidget_in_body(body);
-        assert!(red.contains(r#""saferand":"<redacted>""#));
-        assert!(red.contains(r#""safesign":"<redacted>""#));
-        assert!(red.contains(r#""safetpl":"<redacted>""#));
-        assert!(!red.contains("sig123"));
-    }
-
-    #[test]
-    fn test_redact_authwidget_in_body_no_widget() {
-        let body = r#"{"errno":0,"taskid":1}"#;
-        let red = redact_authwidget_in_body(body);
-        assert_eq!(red, body);
     }
 
     #[test]
