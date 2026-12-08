@@ -226,7 +226,7 @@ pub async fn bootstrap() -> anyhow::Result<Bootstrap> {
     // 🔥 初始化日志系统（必须保持 log_guard 存活）
     let log_guard = logging::init_logging(&log_config);
 
-    info!("PurePan v0.1.8 启动中...");
+    info!("PurePan v0.1.9 启动中...");
 
     // 创建应用状态
     let app_state = AppState::new().await?;
