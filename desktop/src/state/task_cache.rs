@@ -137,6 +137,7 @@ impl TaskCache {
             "paused" => { set(task, "status", Value::String("paused".into())); set(task, "speed", Value::from(0)); }
             "resumed" => { set(task, "status", Value::String("pending".into())); }
             "cancelled" => { set(task, "status", Value::String("cancelled".into())); }
+            "skipped" => { set(task, "status", Value::String("skipped".into())); }
             "decrypt_progress" => {
                 set(task, "status", Value::String("decrypting".into()));
                 set(task, "decrypt_progress", event.get("decrypt_progress").cloned().unwrap_or(Value::from(0)));

@@ -18,7 +18,7 @@ pub fn status_label(status: &str) -> &'static str {
         "checking_share" => "检查分享",
         "downloading" => "下载中",
         "uploading" => "上传中",
-        "checking_rapid" => "秒传检查",
+        "checking_rapid" | "checkingrapid" => "秒传检查",
         "scanning" => "扫描中",
         "decrypting" => "解密中",
         "encrypting" => "加密中",
@@ -56,6 +56,7 @@ pub fn is_active_status(status: &str) -> bool {
             | "encrypting"
             | "scanning"
             | "checking_rapid"
+            | "checkingrapid"
             | "cleaning"
             | "preparing"
             | "checking"

@@ -105,13 +105,15 @@ impl ShareSyncView {
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.name_input.read(cx).value().trim().to_string();
-        let url = self.url_input.read(cx).value().trim().to_string();
-        let pwd = self.pwd_input.read(cx).value().trim().to_string();
+        let (url, password) = util::share_form_values(
+            &self.url_input.read(cx).value(),
+            &self.pwd_input.read(cx).value(),
+        );
         let path = self.path_input.read(cx).value().trim().to_string();
         if name.is_empty() || url.is_empty() { toast::show(window, cx, ToastKind::Warning, "请填写名称和分享链接"); return; }
         let body = json!({
             "name": name, "share_url": url,
-            "password": if pwd.is_empty() { None } else { Some(pwd) },
+            "password": password,
             "targets": [{ "kind": "netdisk", "remote_path": if path.is_empty() { "/".to_string() } else { path } }],
         });
         let b = cx.global::<Backend>();

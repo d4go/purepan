@@ -5769,7 +5769,7 @@ dependencies = [
 
 [[package]]
 name = "purepan-desktop"
-version = "0.1.9"
+version = "1.0.10"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5781,9 +5781,12 @@ dependencies = [
  "gpui-kit",
  "image 0.25.10",
  "ksni",
+ "objc2-app-kit 0.3.2",
  "open",
  "purepan-backend",
  "rand 0.8.8",
+ "raw-window-handle",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -5792,6 +5795,7 @@ dependencies = [
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
+ "x11rb",
 ]
 
 [[package]]

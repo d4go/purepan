@@ -310,6 +310,9 @@ pub struct UiConfig {
     /// 外观主题(亮色 / 深色 / 跟随系统)
     #[serde(default)]
     pub theme: ThemeSetting,
+    /// 主窗口最小化时显示任务进度悬浮条
+    #[serde(default)]
+    pub show_minimized_progress: bool,
     /// 启动后是否自动检查更新
     #[serde(default = "default_check_update_on_startup")]
     pub check_update_on_startup: bool,
@@ -320,6 +323,7 @@ impl Default for UiConfig {
         Self {
             close_behavior: default_close_behavior(),
             theme: ThemeSetting::default(),
+            show_minimized_progress: false,
             check_update_on_startup: default_check_update_on_startup(),
         }
     }

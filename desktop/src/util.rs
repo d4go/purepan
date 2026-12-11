@@ -55,65 +55,132 @@ pub fn decode_data_uri_image_blurred(
     Some((into_render_image(img), into_render_image(blurred)))
 }
 
-/// 从任意文本中提取百度网盘分享链接与提取码。
-/// 支持 `https://pan.baidu.com/s/xxx?pwd=abcd` 及「链接 + 提取码: abcd」两种复制格式。
+/// 从分享文案中提取百度网盘链接和提取码，保留分享 ID 和提取码的大小写。
 pub fn parse_share_link(text: &str) -> Option<(String, Option<String>)> {
-    let lower = text.to_lowercase();
-    let idx = ["pan.baidu.com/s/", "yun.baidu.com/s/"]
-        .iter()
-        .filter_map(|p| lower.find(p))
-        .min()?;
-    let mut start = idx;
-    if text[..idx].ends_with("https://") {
-        start = idx - 8;
-    } else if text[..idx].ends_with("http://") {
-        start = idx - 7;
+    static LINK: OnceLock<regex::Regex> = OnceLock::new();
+    static CODE: OnceLock<regex::Regex> = OnceLock::new();
+    let link = LINK.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i:(https?)://)?(?i:((?:pan|yun)\.baidu\.com))(/s/[A-Za-z0-9_-]+|/share/init)(\?[A-Za-z0-9%._~!$&*+,;=:@/?-]*)?",
+        )
+        .expect("百度网盘链接表达式有效")
+    });
+    let code = CODE.get_or_init(|| {
+        regex::Regex::new(r#"提取码[\s:：=是【「『（\[("'“‘]*([A-Za-z0-9]{4})(?:[^A-Za-z0-9]|$)"#)
+            .expect("提取码表达式有效")
+    });
+
+    for parts in link.captures_iter(text) {
+        let matched = parts.get(0)?;
+        let scheme = parts.get(1);
+        if scheme.is_none()
+            && text[..matched.start()]
+                .ends_with(|c: char| c.is_ascii_alphanumeric() || ".-_/@".contains(c))
+        {
+            continue;
+        }
+        let host = parts[2].to_ascii_lowercase();
+        let path = &parts[3];
+        let query = parts.get(4).map_or("", |m| {
+            m.as_str().trim_end_matches(['.', ',', ';', ':', '!', '?'])
+        });
+        let params = || {
+            query
+                .trim_start_matches('?')
+                .split('&')
+                .filter_map(|p| p.split_once('='))
+        };
+        if path == "/share/init"
+            && (host != "pan.baidu.com"
+                || !params().any(|(key, value)| {
+                    key == "surl"
+                        && !value.is_empty()
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                }))
+        {
+            continue;
+        }
+
+        let scheme = scheme.map_or("https".into(), |m| m.as_str().to_ascii_lowercase());
+        let url = format!("{scheme}://{host}{path}{query}");
+        let password = params()
+            .find(|(k, v)| {
+                (k.eq_ignore_ascii_case("pwd") || k.eq_ignore_ascii_case("password"))
+                    && v.len() == 4
+                    && v.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+            .map(|(_, value)| value.to_string())
+            .or_else(|| {
+                code.captures(&text[matched.end()..])
+                    .or_else(|| code.captures_iter(&text[..matched.start()]).last())
+                    .map(|parts| parts[1].to_string())
+            });
+        return Some((url, password));
     }
-    let rest = &text[start..];
-    let end = rest
-        .find(|c: char| {
-            c.is_whitespace()
-                || matches!(c, '"' | '\'' | '<' | '>' | '，' | '。' | '；' | '！' | '？' | '、' | ')' | '）' | ']' | '】')
-        })
-        .unwrap_or(rest.len());
-    let mut url = rest[..end].trim_end_matches(['.', ',', ';', ':', '!']).to_string();
-    if url.is_empty() {
-        return None;
-    }
-    if !url.starts_with("http") {
-        url = format!("https://{url}");
+    None
+}
+
+/// 手动填写的提取码优先，原样保留由后端验证的其它链接格式。
+pub fn share_form_values(text: &str, password: &str) -> (String, Option<String>) {
+    let (url, extracted) =
+        parse_share_link(text).unwrap_or_else(|| (text.trim().to_string(), None));
+    let password = password.trim();
+    let password = if password.is_empty() {
+        extracted
+    } else {
+        Some(password.to_string())
+    };
+    (url, password)
+}
+
+#[cfg(test)]
+mod share_link_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_link_and_code_from_share_message() {
+        for text in [
+            "分享文件：资料合集\n链接：https://pan.baidu.com/s/1Ab_cd-9\n提取码：aB3D",
+            "İ链接：【HTTPS://PAN.BAIDU.COM/s/1Ab_cd-9】提取码：【aB3D】",
+            "提取码：aB3D 链接：pan.baidu.com/s/1Ab_cd-9。",
+        ] {
+            let (url, password) = parse_share_link(text).unwrap();
+            assert_eq!(url, "https://pan.baidu.com/s/1Ab_cd-9");
+            assert_eq!(password.as_deref(), Some("aB3D"));
+        }
     }
 
-    let url_lower = url.to_lowercase();
-    let mut pwd = None;
-    for key in ["pwd=", "password="] {
-        if let Some(pos) = url_lower.find(key) {
-            let code: String = url[pos + key.len()..]
-                .chars()
-                .take(4)
-                .take_while(|c| c.is_ascii_alphanumeric())
-                .collect();
-            if code.len() == 4 {
-                pwd = Some(code);
-            }
-            break;
-        }
+    #[test]
+    fn handles_query_password_and_older_share_links() {
+        let (url, password) = parse_share_link(
+            "网盘链接：https://pan.baidu.com/share/init?from=copy&surl=Ab_9&pwd=Z1aB，提取码：xxxx",
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://pan.baidu.com/share/init?from=copy&surl=Ab_9&pwd=Z1aB"
+        );
+        assert_eq!(password.as_deref(), Some("Z1aB"));
+        assert_eq!(
+            parse_share_link("资料http://yun.baidu.com/s/1abc。"),
+            Some(("http://yun.baidu.com/s/1abc".into(), None))
+        );
     }
-    if pwd.is_none() {
-        if let Some(pos) = lower.find("提取码") {
-            let code: String = lower[pos..]
-                .chars()
-                .skip(3)
-                .take(12)
-                .filter(|c| c.is_ascii_alphanumeric())
-                .take(4)
-                .collect();
-            if code.len() == 4 {
-                pwd = Some(code);
-            }
-        }
+
+    #[test]
+    fn keeps_manually_entered_password_and_skips_unrelated_urls() {
+        let text = "附件：https://notpan.baidu.com/s/abc 链接：pan.baidu.com/s/file?pwd=Ab12";
+        let (url, password) = share_form_values(text, " C3dE ");
+        assert_eq!(url, "https://pan.baidu.com/s/file?pwd=Ab12");
+        assert_eq!(password.as_deref(), Some("C3dE"));
+        assert_eq!(
+            parse_share_link("https://example.com/pan.baidu.com/s/abc"),
+            None
+        );
+        assert_eq!(parse_share_link("https://pan.baidu.com/s/"), None);
     }
-    Some((url, pwd))
 }
 
 /// 字节数 → 人类可读(移植 fileUtils.ts formatSize)。

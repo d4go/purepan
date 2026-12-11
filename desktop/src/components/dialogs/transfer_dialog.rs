@@ -83,10 +83,8 @@ impl TransferDialog {
     }
 
     fn preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.share_url.read(cx).value().trim().to_string();
+        let (url, pwd) = self.share_input(cx);
         if url.is_empty() { toast::show(window, cx, ToastKind::Warning, "请输入分享链接"); return; }
-        let pwd = self.password.read(cx).value().trim().to_string();
-        let pwd = if pwd.is_empty() { None } else { Some(pwd) };
         self.loading = true;
         cx.notify();
         let (rt, api) = (self.rt.clone(), self.api.clone());
@@ -113,15 +111,18 @@ impl TransferDialog {
         }).detach();
     }
 
+    fn share_input(&self, cx: &App) -> (String, Option<String>) {
+        util::share_form_values(&self.share_url.read(cx).value(), &self.password.read(cx).value())
+    }
+
     fn create(&mut self, cx: &mut Context<Self>) {
-        let url = self.share_url.read(cx).value().trim().to_string();
-        let pwd = self.password.read(cx).value().trim().to_string();
+        let (url, password) = self.share_input(cx);
         let save_path = self.save_path.read(cx).value().trim().to_string();
         let selected_files: Vec<SharedFileInfo> = self.files.iter().filter(|f| self.selected.contains(&f.fs_id)).cloned().collect();
         let selected_fs_ids: Vec<u64> = selected_files.iter().map(|f| f.fs_id).collect();
         let req = CreateTransferRequest {
             share_url: url,
-            password: if pwd.is_empty() { None } else { Some(pwd) },
+            password,
             save_path: if self.direct_mode { String::new() } else { save_path },
             save_fs_id: 0,
             auto_download: Some(self.auto_download || self.direct_mode),

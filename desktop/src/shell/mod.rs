@@ -1,4 +1,5 @@
 pub mod data_dir;
+pub mod task_progress;
 pub mod window;
 
 #[cfg(target_os = "linux")]

@@ -10,7 +10,7 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, ClickEvent, Context, Div, Entity,
@@ -51,6 +51,7 @@ pub struct SettingsView {
     skip_hidden: bool,
     close_behavior: usize, // 0=close,1=minimize_to_tray
     theme: usize,          // 0=light,1=dark,2=system
+    show_minimized_progress: bool,
     check_update_on_startup: bool,
     saving: bool,
     dirty: bool,
@@ -188,7 +189,8 @@ impl SettingsView {
             controller, config: Value::Null, accounts: Vec::new(), avatars: HashMap::new(),
             enc: None, proxy_status: String::new(),
             download_dir, dl_threads, dl_concurrent, dl_retries, ul_threads, ul_concurrent, ul_retries,
-            ask_each_time: false, skip_hidden: false, close_behavior: 0, theme: 2, check_update_on_startup: true, saving: false, dirty: false,
+            ask_each_time: false, skip_hidden: false, close_behavior: 0, theme: 2,
+            show_minimized_progress: false, check_update_on_startup: true, saving: false, dirty: false,
             window_handle: window.window_handle(), _subscriptions: subs,
         };
         v.load_all(cx);
@@ -284,6 +286,9 @@ impl SettingsView {
         self.check_update_on_startup = self.config["ui"]["check_update_on_startup"]
             .as_bool()
             .unwrap_or(true);
+        self.show_minimized_progress = self.config["ui"]["show_minimized_progress"]
+            .as_bool()
+            .unwrap_or(false);
         let vals = [
             (self.download_dir.clone(), g(&["download", "download_dir"])),
             (self.dl_threads.clone(), g(&["download", "max_global_threads"])),
@@ -322,6 +327,8 @@ impl SettingsView {
         cfg["ui"]["close_behavior"] = json!(if self.close_behavior == 1 { "minimize_to_tray" } else { "close" });
         cfg["ui"]["theme"] = json!(match self.theme { 0 => "light", 1 => "dark", _ => "system" });
         cfg["ui"]["check_update_on_startup"] = json!(self.check_update_on_startup);
+        let show_minimized_progress = self.show_minimized_progress;
+        cfg["ui"]["show_minimized_progress"] = json!(show_minimized_progress);
         self.saving = true;
         cx.notify();
         let b = cx.global::<Backend>();
@@ -335,6 +342,10 @@ impl SettingsView {
                     Ok(_) => {
                         this.dirty = false;
                         this.config["download"]["download_dir"] = json!(new_dir_state);
+                        this.config["ui"]["show_minimized_progress"] = json!(show_minimized_progress);
+                        this.controller.update(cx, |controller, _| {
+                            controller.set_minimized_progress(show_minimized_progress);
+                        });
                         if dir_changed {
                             // 本地文件视图是缓存复用的，需通知它重新解析下载根目录。
                             let hub = this.controller.read(cx).hub.clone();
@@ -342,8 +353,14 @@ impl SettingsView {
                         }
                         this.toast(cx, ToastKind::Success, "设置已保存");
                     }
-                    Err(e) => this.toast(cx, ToastKind::Error, e.message()),
+                    Err(e) => {
+                        this.show_minimized_progress = this.config["ui"]["show_minimized_progress"]
+                            .as_bool()
+                            .unwrap_or(false);
+                        this.toast(cx, ToastKind::Error, e.message());
+                    }
                 }
+                cx.notify();
             });
         }).detach();
     }
@@ -481,7 +498,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = design::palette(cx);
 
         let header = h_flex()
@@ -847,6 +864,27 @@ impl Render for SettingsView {
                             }),
                         )),
                 ),
+        );
+        let progress_supported = crate::shell::task_progress::is_supported(window);
+        let progress_switch = Switch::new("set-minimized-progress")
+            .accessibility_label("最小化时显示任务进度")
+            .checked(self.show_minimized_progress)
+            .disabled(self.saving || self.config.is_null() || !progress_supported)
+            .on_change(cx.listener(|this, checked, _, cx| {
+                this.show_minimized_progress = *checked;
+                this.dirty = true;
+                this.save(cx);
+            }));
+        win_card = win_card.child(divider(&p)).child(
+            h_flex()
+                .gap(space::MD)
+                .items_center()
+                .child(row_label("最小化时显示任务进度", &p).w(px(156.)))
+                .child(if progress_supported {
+                    progress_switch
+                } else {
+                    progress_switch.tooltip("当前窗口系统不支持任务进度悬浮条")
+                }),
         );
         win_card = win_card.child(divider(&p));
         win_card = win_card.child(
