@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -237,7 +237,7 @@ impl Render for LocalFilePicker {
             .child(Button::new("fp-fwd").ghost().small().icon(IconName::ArrowRight).disabled(self.forward.is_empty()).on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))))
             .child(Button::new("fp-up").ghost().small().icon(IconName::ArrowUp).disabled(self.parent_path.is_none()).on_click(cx.listener(|this, _, _, cx| this.go_up(cx))))
             .child(Button::new("fp-refresh").ghost().small().icon(IconName::RefreshCw).on_click(cx.listener(|this, _, _, cx| { let p = this.current_path.clone(); this.navigate(p, cx); })))
-            .child(div().flex_1().child(Input::new(&self.path_input).large()));
+            .child(div().flex_1().child(p.input(&self.path_input).large()));
 
         // 列表
         let picker = cx.entity().downgrade();

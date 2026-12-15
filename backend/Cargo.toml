@@ -87,6 +87,7 @@ parking_lot = "0.12"
 # URL编码
 urlencoding = "2.1"
 regex = "1.12.2"
+encoding_rs = "0.8"
 
 # 系统信息（内存监控）
 sysinfo = "0.30"
@@ -100,6 +101,11 @@ dunce = "1.0"
 # Unix 系统调用（获取 uid/gid、faccessat 权限检测）
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 libc = "0.2"
+
+# macOS 自动更新：从隔离路径运行时定位真实安装的 .app
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSString"] }
 
 [dev-dependencies]
 # 测试工具

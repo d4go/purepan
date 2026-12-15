@@ -40,6 +40,9 @@ PurePan 只做网盘该做的事：下载、上传、转存、备份，不塞任
 - **离线下载**：HTTP / magnet / ed2k，由百度服务器代下到网盘，完成后可自动下载到本地
 - **自动备份**：本地 ↔ 云端双向，文件监听 + 定时轮询兜底
 - **客户端加密**：AES-256-GCM，下载自动解密
+- **在线预览**：文本/代码等小文件（≤2MB，txt / md / json / 代码等）无需下载直接在独立窗口中查看，支持语法高亮与复制
+- **在线播放**：通过网盘 Range 直链在独立播放器窗口中流式播放视频（MP4 / MOV / MKV；H.264 / HEVC / VP9 / AV1 视频；AAC / MP3 / MP2 / FLAC / Vorbis / Opus / AC3 / EAC3 / DTS / TrueHD / ALAC / PCM 音频），支持播放/暂停、快进快退、倍速、音量、真全屏（含快捷键与双击切换）、内嵌字幕与同目录外挂字幕（SRT / ASS / SSA / VTT）
+- **音乐播放**：MP3 / FLAC / AAC / WAV / Ogg Vorbis / Opus / M4A 等音频文件无需下载即可在独立播放器中在线播放，支持进度拖动、倍速、音量与后台流式缓存
 - **多账号**：按账号隔离会话与任务队列，线程按会员等级分配
 - **代理**：HTTP / SOCKS5，支持认证、连通性测试、故障自动回退
 - **登录**：APP 扫码，或直接粘贴浏览器 Cookie
@@ -74,7 +77,7 @@ cargo run -p purepan-desktop          # 开发运行
 cargo build --release -p purepan-desktop
 ```
 
-前提：Rust stable（>= 1.95）。Linux 需 `libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1` 与 Vulkan 驱动；macOS 需 Xcode Command Line Tools；Windows 需 VS 2022 C++ 生成工具 + CMake。
+前提：Rust stable（>= 1.95）。Linux 需 `libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1 libasound2-dev pkg-config` 与 Vulkan 驱动；macOS 需 Xcode Command Line Tools；Windows 需 VS 2022 C++ 生成工具 + CMake。
 
 二进制位于 `target/{debug,release}/purepan`。无需 Node.js 或浏览器运行时。
 

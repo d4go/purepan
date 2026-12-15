@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
     Disableable as _, Icon, InteractiveElementExt as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -517,7 +517,7 @@ impl LocalFilesView {
 
         let search_field = self.search_open.then(|| {
             div().w(px(240.)).child(
-                Input::new(&self.search_input)
+                p.input(&self.search_input)
                     .small()
                     .cleanable(true)
                     .prefix(Icon::new(IconName::Search).size(icon::SM).text_color(p.faint)),

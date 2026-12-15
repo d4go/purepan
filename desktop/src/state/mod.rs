@@ -22,6 +22,7 @@ pub enum ThemePref {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UiPrefs {
     pub theme: ThemePref,
+    pub icon_theme: purepan_backend::config::IconTheme,
 }
 
 impl Global for UiPrefs {}

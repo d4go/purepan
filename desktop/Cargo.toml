@@ -1,6 +1,6 @@
 [package]
 name = "purepan-desktop"
-version = "0.1.12"
+version = "0.1.13"
 edition = "2024"
 rust-version = "1.95"
 
@@ -9,7 +9,7 @@ name = "purepan"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit = "1.0.0"
+gpui-kit = { version = "1.0.0", features = ["syntect"] }
 purepan-backend = { path = "../backend" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
@@ -32,6 +32,36 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 raw-window-handle = "0.6"
 regex = "1"
+
+# 内置视频播放器:H.264 软解 + 纯 Rust 解封装/音频解码 + 系统音频输出
+openh264 = "0.9.10"
+symphonia = { version = "0.6.1", default-features = false, features = [
+    "isomp4",
+    "mkv",
+    "aac",
+    "mp1",
+    "mp2",
+    "mp3",
+    "flac",
+    "vorbis",
+    "ogg",
+    "wav",
+    "pcm",
+    "alac",
+    "adpcm",
+    "opt-simd",
+] }
+cpal = "0.18.2"
+mp4 = "0.14.0"
+filmcraft-ac3 = "0.9.0"
+filmcraft-opus = "0.9.0"
+oxideav-dts = { version = "0.0.4", default-features = false }
+syom = "0.10.3"
+rusty_h265 = "1.0.0"
+rusty_vp9 = "0.3.0"
+rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+libc = "0.2"
+truehd = "0.9.0"
 
 [build-dependencies]
 embed-resource = "3"

@@ -8,5 +8,7 @@ pub mod placeholder;
 pub mod settings;
 pub mod shares;
 pub mod share_sync;
+pub mod text_preview;
 pub mod transfers;
 pub mod uploads;
+pub mod video_player;

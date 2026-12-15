@@ -207,6 +207,23 @@ impl NetdiskClient {
         Ok(builder.build()?)
     }
 
+    /// 创建媒体流/直链读取专用客户端（复用代理配置与移动端 UA，手动携带 Cookie）。
+    pub(crate) fn build_media_client(&self) -> Result<Client> {
+        let mut builder = Client::builder()
+            .user_agent(&self.mobile_user_agent)
+            .timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::limited(10));
+        if let Some(ref proxy) = self.proxy_config {
+            builder = proxy.apply_to_builder(builder)?;
+        }
+        Ok(builder.build()?)
+    }
+
+    /// 移动端 UA（与下载/取链保持一致）。
+    pub fn mobile_user_agent(&self) -> &str {
+        &self.mobile_user_agent
+    }
+
     /// 记录 API 请求结果到代理回退管理器
     ///
     /// 成功时重置连续失败计数，失败时（仅代理/连接错误）递增失败计数。

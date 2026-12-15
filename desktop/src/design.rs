@@ -6,9 +6,10 @@
 //! 进度条;`primary_text` / `danger_text` / `*_soft` 配对用于文字与胶囊。
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, Background, BoxShadow, Hsla, IntoElement, ParentElement as _, Styled as _,
+    AnyElement, App, Background, BoxShadow, Entity, Hsla, IntoElement, ParentElement as _, Styled as _,
     div, linear_color_stop, linear_gradient, px, rgb,
 };
 
@@ -184,6 +185,12 @@ impl Palette {
         }
     }
 
+    /// 统一表单和搜索框的内底色，边框和聚焦提示由组件主题控制。
+    pub fn input(&self, state: &Entity<InputState>) -> Input {
+        let fill = if self.is_dark { 0x1B2230 } else { 0xF8FAFD };
+        Input::new(state).bg(rgb(fill)).px(px(10.))
+    }
+
     /// 卡片投影:默认极轻,悬停加深。
     pub fn card_shadow(&self, hovered: bool) -> Vec<BoxShadow> {
         let (dy, blur, alpha) = if hovered {
@@ -284,7 +291,9 @@ pub fn file_visual(filename: &str, is_dark: bool) -> (IconName, Hsla, Hsla) {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" | "bmp" => {
             (IconName::FileImage, 0xFCE7F3, 0xDB2777)
         }
-        "mp3" | "wav" | "flac" | "aac" | "m4a" => (IconName::FileMusic, 0xE0F2FE, 0x0284C7),
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "m4b" | "m4r" | "ogg" | "oga" | "opus" | "mka" => {
+            (IconName::FileMusic, 0xE0F2FE, 0x0284C7)
+        }
         "js" | "ts" | "py" | "java" | "cpp" | "rs" | "go" | "json" => {
             (IconName::FileCode, 0xF3E8FF, 0x9333EA)
         }

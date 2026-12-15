@@ -5,10 +5,10 @@
 use std::rc::Rc;
 
 use gpui_kit::App;
-use gpui_kit::component::{Theme, ThemeMode, ThemeSet};
 use gpui_kit::WindowAppearance;
+use gpui_kit::component::{Theme, ThemeMode, ThemeSet};
 
-use purepan_backend::config::ThemeSetting;
+use purepan_backend::config::{IconTheme, ThemeSetting, UiConfig};
 
 use crate::state::{ThemePref, UiPrefs};
 
@@ -54,7 +54,7 @@ fn pref_from_setting(setting: ThemeSetting) -> ThemePref {
 
 /// 应用主题偏好:同时切换组件库主题与原生窗口外观(标题栏/边框)。
 pub fn apply_pref(pref: ThemePref, cx: &mut App) {
-    cx.set_global(UiPrefs { theme: pref });
+    cx.global_mut::<UiPrefs>().theme = pref;
     match pref {
         ThemePref::Light => {
             cx.set_window_appearance(Some(WindowAppearance::Light));
@@ -72,13 +72,76 @@ pub fn apply_pref(pref: ThemePref, cx: &mut App) {
 }
 
 /// 从后端配置应用主题(启动探测时调用)。
-pub fn apply_setting(setting: ThemeSetting, cx: &mut App) {
-    apply_pref(pref_from_setting(setting), cx);
+pub fn apply_setting(setting: &UiConfig, cx: &mut App) {
+    apply_icon_theme(setting.icon_theme, cx);
+    apply_pref(pref_from_setting(setting.theme), cx);
+}
+
+pub fn apply_icon_theme(theme: IconTheme, cx: &mut App) {
+    if cx.global::<UiPrefs>().icon_theme != theme {
+        cx.global_mut::<UiPrefs>().icon_theme = theme;
+        cx.refresh_windows();
+    }
 }
 
 /// System 模式下,窗口外观变化时重新同步主题。
 pub fn sync_if_system(window: &mut gpui_kit::Window, cx: &mut App) {
     if cx.global::<UiPrefs>().theme == ThemePref::System {
         Theme::sync_system_appearance(Some(window), cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_theme_defaults_and_round_trips_independently() {
+        let mut ui: UiConfig = toml::from_str("theme = \"dark\"").unwrap();
+        assert_eq!(ui.icon_theme, IconTheme::Gradient);
+        for (theme, _) in crate::file_icons::THEMES {
+            ui.icon_theme = theme;
+            let restored: UiConfig = toml::from_str(&toml::to_string(&ui).unwrap()).unwrap();
+            assert_eq!(restored.icon_theme, theme);
+            assert_eq!(restored.theme, ThemeSetting::Dark);
+        }
+    }
+
+    #[test]
+    fn both_modes_define_control_states() {
+        let set: ThemeSet = serde_json::from_str(PUREPAN_THEME).unwrap();
+        for dark in [false, true] {
+            let theme = set
+                .themes
+                .iter()
+                .find(|t| t.mode.is_dark() == dark)
+                .unwrap();
+            let c = &theme.colors;
+            // 组件库缺省使用危险色本身作为文字色，实心红底需要显式白字。
+            assert_eq!(c.button_danger_foreground.as_deref(), Some("#FFFFFF"));
+            assert!(c.input.is_some() && c.ring.is_some() && c.input != c.ring);
+            for (base, hover, pressed) in [
+                (&c.button, &c.button_hover, &c.button_active),
+                (
+                    &c.button_primary,
+                    &c.button_primary_hover,
+                    &c.button_primary_active,
+                ),
+                (
+                    &c.button_secondary,
+                    &c.button_secondary_hover,
+                    &c.button_secondary_active,
+                ),
+                (
+                    &c.button_danger,
+                    &c.button_danger_hover,
+                    &c.button_danger_active,
+                ),
+            ] {
+                assert!(base.is_some() && hover.is_some() && pressed.is_some());
+                assert_ne!(base, hover);
+                assert_ne!(hover, pressed);
+            }
+        }
     }
 }

@@ -7,6 +7,7 @@ mod bridge;
 mod components;
 mod design;
 mod file_icons;
+mod media;
 mod shell;
 mod state;
 mod theme;

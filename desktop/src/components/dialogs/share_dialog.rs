@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -109,7 +109,7 @@ impl Render for ShareDialog {
             ))
             .child(crate::design::form_row(
                 Some("提取码"),
-                Input::new(&self.pwd)
+                p.input(&self.pwd)
                     .large()
                     .w_full()
                     .suffix(

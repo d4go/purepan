@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
@@ -267,7 +267,7 @@ impl TransferDialog {
                         ))
                         .child(crate::design::form_row(
                             Some("文件夹名"),
-                            Input::new(&input).large().w_full(),
+                            p.input(&input).large().w_full(),
                             &p,
                         )),
                 )
@@ -321,8 +321,8 @@ impl Render for TransferDialog {
         let p = crate::design::palette(cx);
         let mut form = v_flex().gap_3().w(px(520.));
         form = form
-            .child(crate::design::form_row(Some("分享链接"), Input::new(&self.share_url).large().w_full(), &p))
-            .child(crate::design::form_row(Some("提取码"), Input::new(&self.password).large().w_full(), &p));
+            .child(crate::design::form_row(Some("分享链接"), p.input(&self.share_url).large().w_full(), &p))
+            .child(crate::design::form_row(Some("提取码"), p.input(&self.password).large().w_full(), &p));
         if !self.direct_mode {
             let view_weak = cx.entity().downgrade();
             let path_now = self.save_path.clone();

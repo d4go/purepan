@@ -10,6 +10,9 @@ incremental = true
 debug = 0
 
 # GPUI 及其布局/渲染依赖在 dev 下也优化,否则界面卡顿(官方安装指南建议)
+[profile.dev.package.purepan-desktop]
+opt-level = 2
+
 [profile.dev.package.gpui]
 opt-level = 3
 
@@ -41,6 +44,61 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.resvg]
+opt-level = 3
+
+# 内置视频播放器:解码相关 C++/Rust 依赖在 dev 下也开优化,避免实时播放掉帧
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+
+[profile.dev.package.openh264]
+opt-level = 3
+
+[profile.dev.package.symphonia-core]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-vorbis]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.dev.package.symphonia-format-isomp4]
+opt-level = 3
+
+[profile.dev.package.symphonia-format-mkv]
+opt-level = 3
+
+[profile.dev.package.filmcraft-ac3]
+opt-level = 3
+
+[profile.dev.package.filmcraft-opus]
+opt-level = 3
+
+[profile.dev.package.oxideav-dts]
+opt-level = 3
+
+[profile.dev.package.syom]
+opt-level = 3
+
+[profile.dev.package.rusty_h265]
+opt-level = 3
+
+[profile.dev.package.rusty_h265-accel]
+opt-level = 3
+
+[profile.dev.package.rusty_vp9]
+opt-level = 3
+
+[profile.dev.package.rav1d]
+opt-level = 3
+
+[profile.dev.package.truehd]
 opt-level = 3
 
 [profile.release]

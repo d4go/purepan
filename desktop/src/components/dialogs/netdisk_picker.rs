@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, img, px,
+    div, px,
 };
 
 use crate::api::file::{self, FileItemWithEncryption};
@@ -176,7 +176,7 @@ impl Render for NetdiskPicker {
                         .rounded_md()
                         .when(!disabled, |this| this.cursor_pointer().hover(|s| s.bg(p.text.alpha(0.05))))
                         .when(disabled, |this| this.opacity(0.4))
-                        .child(img(file_icons::folder_icon()).size(px(20.)).flex_shrink_0())
+                        .child(file_icons::render_icon("", true, 20.))
                         .child(div().flex_1().truncate().child(name))
                         .when(!disabled, |this| this.on_click(cx.listener(move |this, _, _, cx| {
                             this.navigate(enter_path.clone(), cx);
@@ -193,7 +193,7 @@ impl Render for NetdiskPicker {
             }))
             .child(
                 h_flex().gap_2().items_center()
-                    .child(Input::new(&self.new_folder_input).large())
+                    .child(p.input(&self.new_folder_input).large())
                     .child(Button::new("np-mkdir").small().icon(IconName::FolderPlus).on_click(cx.listener(|this, _, _, cx| this.create_folder(cx)))),
             )
             .child(list)
