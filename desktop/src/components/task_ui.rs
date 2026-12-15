@@ -2,6 +2,7 @@
 //! 下载 / 上传 / 转存 / 离线下载 / 分享同步 / 自动备份 / 分享管理页共用。
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -123,6 +124,29 @@ pub fn circle_button<V: 'static>(
         .hover(move |s| s.bg(hover_bg))
         .child(Icon::new(icon).size(icon::SM).text_color(fg))
         .on_click(cx.listener(move |this, _, window, cx| handler(this, window, cx)))
+        .into_any_element()
+}
+
+/// 与 `circle_button` 同款,但支持加载态(显示 Spinner 且不可点击)。
+pub fn circle_button_loading<V: 'static>(
+    p: &Palette,
+    id: impl Into<ElementId>,
+    icon: IconName,
+    loading: bool,
+    handler: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    if !loading {
+        return circle_button(p, id, icon, handler, cx);
+    }
+    div()
+        .id(id.into())
+        .size(px(30.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Spinner::new().with_size(px(14.)).color(p.primary))
         .into_any_element()
 }
 

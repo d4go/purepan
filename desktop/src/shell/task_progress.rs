@@ -1,16 +1,20 @@
 //! 主窗口最小化/关闭到托盘时显示独立的任务进度悬浮条。
 //! 主窗口旧位置 → 右下角小卡片的缩放动画由原生窗口帧驱动。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures::future::Either;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds,
-    Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    PlatformDisplay, Render, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _, AsyncApp,
+    Bounds,
+    Context, Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformDisplay,
+    Point, Render, StatefulInteractiveElement as _, Styled as _, Task, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, point, px,
     relative, size,
 };
@@ -21,13 +25,17 @@ use crate::api::{self, download::BatchOperationRequest};
 use crate::app::AppController;
 use crate::components::task_ui::{is_active_status, status_label};
 use crate::design::{self, Palette};
+use crate::file_icons;
 use crate::shell::native_window::{self, Frame, NativeHandle};
 use crate::state::task_cache::{v_f64, v_str, v_u64};
 use crate::state::{Backend, TaskCache};
 use crate::util::{self, app_logo};
 
-const CARD_W: f32 = 364.;
-const CARD_H: f32 = 104.;
+const CARD_BASE_W: f32 = 364.;
+const CARD_BASE_H: f32 = 104.;
+const CARD_SCALE: f32 = 0.68;
+const CARD_W: f32 = CARD_BASE_W * CARD_SCALE;
+const CARD_H: f32 = CARD_BASE_H * CARD_SCALE;
 const POPUP_W: f32 = CARD_W;
 const POPUP_H: f32 = CARD_H;
 const POPUP_MARGIN: f32 = 16.;
@@ -181,6 +189,12 @@ pub fn watch(
             } else {
                 CLOSED_POLL_INTERVAL
             };
+            let mut open_request: Option<(
+                AnyWindowHandle,
+                TaskProgress,
+                Option<Bounds<gpui_kit::Pixels>>,
+                Entity<AppController>,
+            )> = None;
             let watching = cx.update(|cx| {
                 let Some(controller) = controller.upgrade() else {
                     return false;
@@ -260,12 +274,7 @@ pub fn watch(
                             if can_retry {
                                 opened_for = Some(window_id);
                                 last_attempt = Some(Instant::now());
-                                match open(main, summary, start, controller.clone(), cx) {
-                                    Ok(opened) => popup = Some(opened),
-                                    Err(error) => {
-                                        tracing::warn!("任务进度悬浮条打开失败: {error:#}");
-                                    }
-                                }
+                                open_request = Some((main, summary, start, controller.clone()));
                             }
                         }
                     }
@@ -288,6 +297,13 @@ pub fn watch(
             if !watching {
                 break;
             }
+            if let Some((main, summary, start, controller)) = open_request.take() {
+                match open_popup(cx, main, summary, start, controller).await {
+                    Ok(opened) => popup = Some(opened),
+                    Err(error) => tracing::warn!("任务进度悬浮条打开失败: {error:#}"),
+                }
+                continue;
+            }
 
             let wake = Box::pin(wake_rx.recv());
             let timer = Box::pin(cx.background_executor().timer(interval));
@@ -306,21 +322,23 @@ pub fn watch(
     })
 }
 
-fn open(
+async fn open_popup(
+    cx: &mut AsyncApp,
     main: AnyWindowHandle,
     summary: TaskProgress,
     start_bounds: Option<Bounds<gpui_kit::Pixels>>,
     controller: Entity<AppController>,
-    cx: &mut App,
 ) -> anyhow::Result<OpenPopup> {
-    let (display, final_bounds, native_supported) = main.update(cx, |_, window, cx| {
-        let display = window.display(cx);
-        let final_bounds = target_bounds(display.as_ref(), cx);
-        (
-            display,
-            final_bounds,
-            native_window::handle(window).is_some() && native_window::capture(window).is_some(),
-        )
+    let (display, final_bounds, native_supported) = cx.update(|cx| {
+        main.update(cx, |_, window, cx| {
+            let display = window.display(cx);
+            let final_bounds = target_bounds(display.as_ref(), cx);
+            (
+                display,
+                final_bounds,
+                native_window::handle(window).is_some() && native_window::capture(window).is_some(),
+            )
+        })
     })?;
     let start_bounds = start_bounds.filter(|_| native_supported);
     let initial_bounds = start_bounds.unwrap_or(final_bounds);
@@ -329,41 +347,60 @@ fn open(
         display_id: display.as_ref().map(|display| display.id()),
         kind: WindowKind::PopUp,
         titlebar: None,
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_background: WindowBackgroundAppearance::Blurred,
         focus: false,
         is_resizable: false,
         is_minimizable: false,
-        is_movable: false,
+        is_movable: true,
         ..Default::default()
     };
     // 直接 open_window(不经 gpui_kit 的 Root 包装):Root 会铺一层主题背景,
     // 在透明悬浮窗上形成一圈白色外框。
-    let mut built: Option<Entity<ProgressView>> = None;
-    let popup = cx.open_window(options, |window, cx| {
-        let native = native_window::handle(window);
-        let native_start = native_window::capture(window);
-        let scale_factor = window.scale_factor();
-        let view = cx.new(|cx| {
-            let mut view = ProgressView {
-                controller: controller.clone(),
-                summary: summary.clone(),
-                native,
-                native_start,
-                final_bounds,
-                start_bounds,
-                scale_factor,
-                pause_pending: false,
-                _morph: None,
-            };
-            view.start_morph(cx);
+    let built: Rc<RefCell<Option<Entity<ProgressView>>>> = Rc::new(RefCell::new(None));
+    let built_in_window = built.clone();
+    let view_summary = summary.clone();
+    let open_task = cx.update(|cx| {
+        cx.open_window(options, move |window, cx| {
+            let self_handle = gpui_kit::Window::window_handle(window);
+            let native = native_window::handle(window);
+            let native_start = native_window::capture(window);
+            let scale_factor = window.scale_factor();
+            let view = cx.new(|cx| {
+                let mut view = ProgressView {
+                    controller,
+                    main,
+                    self_handle,
+                    summary: view_summary,
+                    native,
+                    native_start,
+                    final_bounds,
+                    start_bounds,
+                    scale_factor,
+                    pause_pending: false,
+                    hovered: false,
+                    morphing: false,
+                    drag_ready: false,
+                    down_pos: None,
+                    dragged: false,
+                    drag_started: None,
+                    _morph: None,
+                };
+                view.start_morph(cx);
+                view
+            });
+            *built_in_window.borrow_mut() = Some(view.clone());
             view
-        });
-        built = Some(view.clone());
-        view
-    })?;
+        })
+    });
+    let popup = open_task.await?;
     let handle: AnyWindowHandle = popup.into();
-    let view = built.expect("悬浮条视图已创建");
-    let _ = handle.update(cx, |_, window, _| native_window::after_popup_open(window));
+    let view = built
+        .borrow_mut()
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("悬浮条视图已创建"))?;
+    cx.update(|cx| {
+        let _ = handle.update(cx, |_, window, _| native_window::after_popup_open(window));
+    });
     Ok(OpenPopup {
         main,
         handle,
@@ -657,28 +694,19 @@ fn primary_detail(summary: &TaskProgress) -> String {
     parts.join(" · ")
 }
 
-fn primary_icon(summary: &TaskProgress, p: &Palette, s: f32) -> Option<AnyElement> {
+fn primary_icon(summary: &TaskProgress, s: f32) -> Option<AnyElement> {
     let primary = summary.primary.as_ref()?;
-    if primary.is_folder {
-        Some(
-            Icon::new(IconName::Folder)
-                .size(px(14. * s))
-                .text_color(p.folder_icon)
-                .into_any_element(),
-        )
-    } else {
-        let (icon, _bg, fg) = design::file_visual(&primary.name, p.is_dark);
-        Some(
-            Icon::new(icon)
-                .size(px(14. * s))
-                .text_color(fg)
-                .into_any_element(),
-        )
-    }
+    Some(file_icons::render_icon(
+        &primary.name,
+        primary.is_folder,
+        16. * s,
+    ))
 }
 
 struct ProgressView {
     controller: Entity<AppController>,
+    main: AnyWindowHandle,
+    self_handle: AnyWindowHandle,
     summary: TaskProgress,
     native: Option<NativeHandle>,
     native_start: Option<Frame>,
@@ -686,6 +714,12 @@ struct ProgressView {
     start_bounds: Option<Bounds<gpui_kit::Pixels>>,
     scale_factor: f32,
     pause_pending: bool,
+    hovered: bool,
+    morphing: bool,
+    drag_ready: bool,
+    down_pos: Option<Point<Pixels>>,
+    dragged: bool,
+    drag_started: Option<Instant>,
     _morph: Option<Task<()>>,
 }
 
@@ -702,6 +736,7 @@ impl ProgressView {
         if from.approx_eq(&to) {
             return;
         }
+        self.morphing = true;
         self._morph = Some(cx.spawn(async move |this, cx| {
             let started = Instant::now();
             loop {
@@ -709,8 +744,16 @@ impl ProgressView {
                     .clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - progress).powi(3);
                 native_window::set_frame(&native, from.lerp(&to, eased));
-                let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
-                if !alive || progress >= 1.0 {
+                let done = progress >= 1.0;
+                let alive = this
+                    .update(cx, |view, cx| {
+                        if done {
+                            view.morphing = false;
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive || done {
                     break;
                 }
                 cx.background_executor().timer(FRAME_INTERVAL).await;
@@ -718,9 +761,120 @@ impl ProgressView {
         }));
     }
 
-    fn restore(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_card_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window) {
+        if self.dragged
+            && self
+                .drag_started
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(400))
+        {
+            // Windows 发起系统拖动时会回放一次 MouseDown,忽略之。
+            self.drag_ready = false;
+            self.down_pos = None;
+            return;
+        }
+        self.dragged = false;
+        self.drag_started = None;
+        self.drag_ready = !self.morphing && !window.default_prevented();
+        self.down_pos = self.drag_ready.then_some(event.position);
+    }
+
+    fn on_card_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag_ready = false;
+            self.down_pos = None;
+            return;
+        }
+        if !self.drag_ready {
+            return;
+        }
+        let start = self.down_pos.unwrap_or(event.position);
+        let moved = (f32::from(event.position.x) - f32::from(start.x)).abs() >= 3.0
+            || (f32::from(event.position.y) - f32::from(start.y)).abs() >= 3.0;
+        if !moved {
+            return;
+        }
+        self.drag_ready = false;
+        self.down_pos = None;
+        if self.morphing {
+            return;
+        }
+        self.dragged = true;
+        self.drag_started = Some(Instant::now());
+        native_window::begin_move(window);
+    }
+
+    fn on_card_mouse_up(&mut self) {
+        self.drag_ready = false;
+        self.down_pos = None;
+        self.drag_started = None;
+    }
+
+    fn on_card_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dragged {
+            self.dragged = false;
+            self.drag_started = None;
+            return;
+        }
+        self.restore(window, cx);
+    }
+
+    fn finish_restore(&mut self, cx: &mut Context<Self>) {
+        self.morphing = false;
         let controller = self.controller.clone();
         controller.update(cx, |controller, cx| controller.restore_window(cx));
+    }
+
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.morphing {
+            return;
+        }
+        let Some(native) = self.native.clone() else {
+            self.finish_restore(cx);
+            return;
+        };
+        let Some(from) = native_window::capture(window) else {
+            self.finish_restore(cx);
+            return;
+        };
+        let popup_bounds = window.bounds();
+        let scale_factor = window.scale_factor();
+        let Ok(target_bounds) = self.main.update(cx, |_, window, _| window.bounds()) else {
+            self.finish_restore(cx);
+            return;
+        };
+        let to = native_window::target_frame(from, popup_bounds, target_bounds, scale_factor);
+        if from.approx_eq(&to) {
+            self.finish_restore(cx);
+            return;
+        }
+        self.morphing = true;
+        let self_handle = self.self_handle;
+        self._morph = Some(cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            loop {
+                let progress = (started.elapsed().as_secs_f32() / MORPH_DURATION.as_secs_f32())
+                    .clamp(0.0, 1.0);
+                if progress >= 1.0 {
+                    // 不渲染最终超大帧:直接还原主窗口并同步移除悬浮窗
+                    let _ = this.update(cx, |view, cx| {
+                        view.morphing = false;
+                        let controller = view.controller.clone();
+                        controller.update(cx, |controller, cx| controller.restore_window(cx));
+                    });
+                    cx.update(|cx| {
+                        let _ = self_handle.update(cx, |_, window, _| window.remove_window());
+                    });
+                    break;
+                }
+                let eased = 1.0 - (1.0 - progress).powi(3);
+                native_window::set_frame(&native, from.lerp(&to, eased));
+                let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
+                if !alive {
+                    break;
+                }
+                cx.background_executor().timer(FRAME_INTERVAL).await;
+            }
+        }));
     }
 
     fn set_downloads_paused(&mut self, pause: bool, cx: &mut Context<Self>) {
@@ -812,9 +966,24 @@ impl Render for ProgressView {
         let height = f32::from(viewport.height).max(1.0);
         let final_w = f32::from(self.final_bounds.size.width).max(1.0);
         let final_h = f32::from(self.final_bounds.size.height).max(1.0);
-        let s = ((width / final_w) * (height / final_h))
-            .sqrt()
-            .clamp(1.0, 4.2);
+        let s = (width / final_w).min(height / final_h).clamp(1.0, 2.2);
+        let u = s * CARD_SCALE;
+        if self.morphing {
+            // 收起/展开中间帧只保留玻璃卡片 + 居中 Logo,避免数据布局随窗口缩放变形
+            return div().size_full().child(
+                div()
+                    .size_full()
+                    .rounded(px(12.))
+                    .bg(design::glass_surface(&p))
+                    .border(px(1.))
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(img(app_logo()).size(px(40. * u))),
+            );
+        }
+        let glass_bg = design::glass_surface(&p);
 
         let only_paused = self.summary.only_paused_downloads();
         let detail = primary_detail(&self.summary);
@@ -831,7 +1000,7 @@ impl Render for ProgressView {
                     "任务进行中".to_string()
                 }
             });
-        let title_icon = primary_icon(&self.summary, &p, s);
+        let title_icon = primary_icon(&self.summary, u);
         let percent = if only_paused {
             self.summary.paused_percent
         } else {
@@ -843,28 +1012,28 @@ impl Render for ProgressView {
             p.primary_text
         };
 
-        let corner = (18.0 * s).min(44.0);
+        let corner = 12.0;
         let hover_border = p.primary.alpha(0.45);
         let hover_bg = p.selected_bg;
 
         let value = match (percent, only_paused) {
             (Some(percent), _) => div()
                 .flex_shrink_0()
-                .text_size(px(18. * s))
+                .text_size(px(18. * u))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(value_color)
                 .child(format!("{percent}%"))
                 .into_any_element(),
             (None, true) => div()
                 .flex_shrink_0()
-                .text_size(px(12. * s))
+                .text_size(px(12. * u))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.warning_text)
                 .child("已暂停")
                 .into_any_element(),
             (None, false) => div()
                 .flex_shrink_0()
-                .text_size(px(12. * s))
+                .text_size(px(12. * u))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.muted)
                 .child("准备中")
@@ -886,7 +1055,7 @@ impl Render for ProgressView {
             });
             div()
                 .id("task-progress-pause")
-                .size(px(30. * s))
+                .size(px(30. * u))
                 .flex_shrink_0()
                 .rounded_full()
                 .flex()
@@ -895,7 +1064,11 @@ impl Render for ProgressView {
                 .cursor_pointer()
                 .opacity(if pause_pending { 0.4 } else { 1.0 })
                 .hover(move |style| style.bg(hover_bg))
-                .child(Icon::new(icon).size(px(15. * s)).text_color(p.muted))
+                .child(Icon::new(icon).size(px(15. * u)).text_color(p.muted))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
                 .on_click(on_click)
         });
 
@@ -906,46 +1079,72 @@ impl Render for ProgressView {
                 .relative()
                 .overflow_hidden()
                 .rounded(px(corner))
-                .bg(p.card)
+                .bg(glass_bg)
                 .border(px(1.))
-                .border_color(p.border)
+                .border_color(if self.hovered { hover_border } else { p.border })
                 .cursor_pointer()
-                .px(px(16. * s))
-                .py(px(13. * s))
+                .px(px(16. * u))
+                .py(px(13. * u))
                 .flex()
                 .flex_col()
-                .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx)))
-                .hover(move |style| style.border_color(hover_border))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, window, _cx| {
+                        this.on_card_mouse_down(event, window);
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _cx| {
+                    this.on_card_mouse_move(event, window);
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
+                        this.on_card_mouse_up();
+                    }),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.on_card_click(window, cx)))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if this.hovered != *hovered {
+                        this.hovered = *hovered;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| {
+                    if this.hovered {
+                        this.hovered = false;
+                        cx.notify();
+                    }
+                }))
                 .child(
                     h_flex()
                         .flex_1()
                         .min_h_0()
                         .w_full()
                         .items_center()
-                        .gap(px(12. * s))
-                        .child(img(app_logo()).size(px(40. * s)).flex_shrink_0())
+                        .gap(px(12. * u))
+                        .child(img(app_logo()).size(px(40. * u)).flex_shrink_0())
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(2. * s))
+                                .gap(px(2. * u))
                                 .child(
                                     h_flex()
                                         .items_center()
                                         .justify_between()
-                                        .gap(px(8. * s))
+                                        .gap(px(8. * u))
                                         .child(
                                             h_flex()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .items_center()
-                                                .gap(px(5. * s))
+                                                .gap(px(5. * u))
                                                 .children(title_icon)
                                                 .child(
                                                     div()
                                                         .min_w_0()
                                                         .truncate()
-                                                        .text_size(px(13.5 * s))
+                                                        .text_size(px(13.5 * u))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(p.text)
                                                         .child(title),
@@ -957,7 +1156,7 @@ impl Render for ProgressView {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12. * s))
+                                        .text_size(px(12. * u))
                                         .text_color(p.muted)
                                         .child(detail),
                                 ),
@@ -966,12 +1165,12 @@ impl Render for ProgressView {
                             h_flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(2. * s))
+                                .gap(px(2. * u))
                                 .children(pause_button)
                                 .child(
                                     div()
                                         .id("task-progress-restore")
-                                        .size(px(30. * s))
+                                        .size(px(30. * u))
                                         .flex_shrink_0()
                                         .rounded_full()
                                         .flex()
@@ -981,9 +1180,13 @@ impl Render for ProgressView {
                                         .hover(move |style| style.bg(hover_bg))
                                         .child(
                                             Icon::new(IconName::Maximize2)
-                                                .size(px(15. * s))
+                                                .size(px(15. * u))
                                                 .text_color(p.muted),
                                         )
+                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                        })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             cx.stop_propagation();
                                             this.restore(window, cx);
@@ -993,8 +1196,8 @@ impl Render for ProgressView {
                 )
                 .child(
                     div()
-                        .mt(px(10. * s))
-                        .child(progress_fill(percent, only_paused, &p, s)),
+                        .mt(px(10. * u))
+                        .child(progress_fill(percent, only_paused, &p, u)),
                 ),
         )
     }

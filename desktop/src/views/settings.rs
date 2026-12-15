@@ -9,6 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -54,6 +55,7 @@ pub struct SettingsView {
     show_minimized_progress: bool,
     check_update_on_startup: bool,
     saving: bool,
+    action_busy: Option<String>,
     dirty: bool,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
@@ -62,41 +64,149 @@ pub struct SettingsView {
 fn card(p: &Palette) -> Div {
     v_flex()
         .w_full()
-        .gap(space::LG)
-        .p(space::XL)
         .rounded(radius::LG)
         .bg(p.card)
         .border_1()
         .border_color(p.border)
-}
-
-fn card_title(title: &str, p: &Palette) -> Div {
-    div()
-        .text_size(font::MD)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text)
-        .child(title.to_string())
-}
-
-fn row_label(text: &str, p: &Palette) -> Div {
-    div()
-        .w(px(120.))
-        .flex_shrink_0()
-        .text_size(font::SM)
-        .text_color(p.muted)
-        .child(text.to_string())
+        .overflow_hidden()
 }
 
 fn divider(p: &Palette) -> Div {
     div().h(px(1.)).w_full().bg(p.border)
 }
 
+fn row_divider(p: &Palette) -> Div {
+    div().h(px(1.)).mx(px(20.)).bg(p.border)
+}
+
+fn section_header(
+    icon: IconName,
+    title: &str,
+    subtitle: &str,
+    p: &Palette,
+    action: Option<AnyElement>,
+) -> AnyElement {
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap(space::MD)
+        .px(px(20.))
+        .py(space::MD)
+        .child(
+            div()
+                .size(px(32.))
+                .flex_shrink_0()
+                .rounded(radius::MD)
+                .bg(p.primary_soft)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(icon).size(icon::SM).text_color(p.primary)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(1.))
+                .child(
+                    div()
+                        .text_size(font::MD)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(title.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(font::XS)
+                        .text_color(p.muted)
+                        .child(subtitle.to_string()),
+                ),
+        )
+        .when_some(action, |d, action| d.child(action))
+        .into_any_element()
+}
+
+fn setting_row(
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    control: impl IntoElement,
+) -> AnyElement {
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap(space::LG)
+        .px(px(20.))
+        .py(px(14.))
+        .min_h(px(60.))
+        .child(
+            v_flex()
+                .w(px(210.))
+                .flex_shrink_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(font::SM)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child(label.to_string()),
+                )
+                .when_some(hint, |d, hint| {
+                    d.child(
+                        div()
+                            .text_size(font::XS)
+                            .text_color(p.muted)
+                            .child(hint.to_string()),
+                    )
+                }),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(space::SM)
+                .child(control),
+        )
+        .into_any_element()
+}
+
+fn status_pill(label: &str, bg: gpui_kit::Hsla, fg: gpui_kit::Hsla) -> AnyElement {
+    div()
+        .px(space::SM)
+        .py(px(2.))
+        .rounded_full()
+        .bg(bg)
+        .text_color(fg)
+        .text_size(font::XS)
+        .font_weight(FontWeight::MEDIUM)
+        .child(label.to_string())
+        .into_any_element()
+}
+
+fn segmented(p: &Palette, items: Vec<AnyElement>) -> AnyElement {
+    h_flex()
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded(radius::MD)
+        .bg(p.inset)
+        .border_1()
+        .border_color(p.border)
+        .children(items)
+        .into_any_element()
+}
+
 fn num_field(label: &str, input: &Entity<InputState>, p: &Palette) -> AnyElement {
     h_flex()
         .gap(space::SM)
         .items_center()
-        .child(div().text_size(font::XS).text_color(p.muted).child(label.to_string()))
-        .child(Input::new(input).large().w(px(72.)))
+        .child(
+            div()
+                .text_size(font::XS)
+                .text_color(p.muted)
+                .child(label.to_string()),
+        )
+        .child(Input::new(input).w(px(72.)))
         .into_any_element()
 }
 
@@ -107,7 +217,7 @@ fn avatar(name: &str, p: &Palette) -> AnyElement {
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".into());
     div()
-        .size(px(36.))
+        .size(px(40.))
         .flex_shrink_0()
         .rounded_full()
         .bg(p.primary_soft)
@@ -121,38 +231,42 @@ fn avatar(name: &str, p: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-fn seg_item<G>(
-    label: &'static str,
-    selected: bool,
-    p: &Palette,
-    handler: G,
-) -> AnyElement
+fn seg_item<G>(label: &'static str, selected: bool, p: &Palette, handler: G) -> AnyElement
 where
     G: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
+    let fg = if selected { p.text } else { p.muted };
+    let hover_fg = p.text;
     h_flex()
         .id(label)
-        .h(px(30.))
+        .h(px(28.))
         .px(space::MD)
-        .gap(space::SM)
-        .rounded(radius::MD)
+        .rounded(radius::SM)
         .cursor_pointer()
         .text_size(font::SM)
-        .text_color(if selected { p.text } else { p.muted })
-        .when(selected, |d| {
-            d.bg(p.card).border_1().border_color(p.border)
+        .font_weight(if selected {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
         })
-        .when(selected, |d| {
-            d.child(Icon::new(IconName::Check).size(icon::SM))
-        })
+        .text_color(fg)
+        .hover(move |s| s.text_color(hover_fg))
+        .when(selected, |d| d.bg(p.card).border_1().border_color(p.border))
         .child(label)
         .on_click(handler)
         .into_any_element()
 }
 
 impl SettingsView {
-    pub fn new(controller: Entity<AppController>, hub: Entity<EventHub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut mk = |cx: &mut Context<Self>, ph: &str| cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+    pub fn new(
+        controller: Entity<AppController>,
+        hub: Entity<EventHub>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut mk = |cx: &mut Context<Self>, ph: &str| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(ph))
+        };
         let download_dir = mk(cx, "下载目录");
         let dl_threads = mk(cx, "下载线程");
         let dl_concurrent = mk(cx, "并发任务");
@@ -161,37 +275,64 @@ impl SettingsView {
         let ul_concurrent = mk(cx, "并发任务");
         let ul_retries = mk(cx, "重试次数");
         let sub = cx.subscribe(&hub, |this, _, ev, cx| {
-            if matches!(ev, UiEvent::AccountChanged { .. }) { this.load_accounts(cx); }
+            if matches!(ev, UiEvent::AccountChanged { .. }) {
+                this.load_accounts(cx);
+            }
         });
         // 输入框失焦 / 回车时自动保存(仅在用户实际编辑后)
         let mut subs = vec![sub];
         let inputs = [
-            download_dir.clone(), dl_threads.clone(), dl_concurrent.clone(), dl_retries.clone(),
-            ul_threads.clone(), ul_concurrent.clone(), ul_retries.clone(),
+            download_dir.clone(),
+            dl_threads.clone(),
+            dl_concurrent.clone(),
+            dl_retries.clone(),
+            ul_threads.clone(),
+            ul_concurrent.clone(),
+            ul_retries.clone(),
         ];
         for input in inputs {
             let input_for_cb = input.clone();
-            subs.push(cx.subscribe_in(&input, window, move |this, _, ev, window, cx| match ev {
-                InputEvent::Change => {
-                    if input_for_cb.read(cx).focus_handle(cx).is_focused(window) {
-                        this.dirty = true;
+            subs.push(
+                cx.subscribe_in(&input, window, move |this, _, ev, window, cx| match ev {
+                    InputEvent::Change => {
+                        if input_for_cb.read(cx).focus_handle(cx).is_focused(window) {
+                            this.dirty = true;
+                        }
                     }
-                }
-                InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                    if this.dirty {
-                        this.save(cx);
+                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                        if this.dirty {
+                            this.save(cx);
+                        }
                     }
-                }
-                _ => {}
-            }));
+                    _ => {}
+                }),
+            );
         }
         let mut v = Self {
-            controller, config: Value::Null, accounts: Vec::new(), avatars: HashMap::new(),
-            enc: None, proxy_status: String::new(),
-            download_dir, dl_threads, dl_concurrent, dl_retries, ul_threads, ul_concurrent, ul_retries,
-            ask_each_time: false, skip_hidden: false, close_behavior: 0, theme: 2,
-            show_minimized_progress: false, check_update_on_startup: true, saving: false, dirty: false,
-            window_handle: window.window_handle(), _subscriptions: subs,
+            controller,
+            config: Value::Null,
+            accounts: Vec::new(),
+            avatars: HashMap::new(),
+            enc: None,
+            proxy_status: String::new(),
+            download_dir,
+            dl_threads,
+            dl_concurrent,
+            dl_retries,
+            ul_threads,
+            ul_concurrent,
+            ul_retries,
+            ask_each_time: false,
+            skip_hidden: false,
+            close_behavior: 0,
+            theme: 2,
+            show_minimized_progress: false,
+            check_update_on_startup: true,
+            saving: false,
+            action_busy: None,
+            dirty: false,
+            window_handle: window.window_handle(),
+            _subscriptions: subs,
         };
         v.load_all(cx);
         v
@@ -211,9 +352,13 @@ impl SettingsView {
             let a = api.clone();
             let cfg = api::call_api(&rt, move || async move { a.get_config().await }).await;
             let a2 = api.clone();
-            let enc = api::call_api(&rt, move || async move { a2.encryption_status().await }).await.ok();
+            let enc = api::call_api(&rt, move || async move { a2.encryption_status().await })
+                .await
+                .ok();
             let a3 = api.clone();
-            let proxy = api::call_api(&rt, move || async move { a3.get_proxy_status().await }).await.ok();
+            let proxy = api::call_api(&rt, move || async move { a3.get_proxy_status().await })
+                .await
+                .ok();
             let _ = this.update(cx, |this, cx| {
                 if let Ok(c) = cfg {
                     this.config = serde_json::to_value(&c).unwrap_or(Value::Null);
@@ -225,7 +370,8 @@ impl SettingsView {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn load_accounts(&mut self, cx: &mut Context<Self>) {
@@ -235,10 +381,14 @@ impl SettingsView {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.list_accounts().await }).await;
             let _ = this.update(cx, |this, cx| {
-                if let Ok(resp) = r { this.accounts = resp.accounts; this.load_avatars(cx); }
+                if let Ok(resp) = r {
+                    this.accounts = resp.accounts;
+                    this.load_avatars(cx);
+                }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// 后台拉取账号头像(复用后端代理),解码后按 uid 缓存。
@@ -272,12 +422,28 @@ impl SettingsView {
     fn populate_inputs(&mut self, cx: &mut Context<Self>) {
         let g = |path: &[&str]| -> String {
             let mut v = &self.config;
-            for k in path { v = v.get(k).unwrap_or(&Value::Null); }
-            match v { Value::String(s) => s.clone(), Value::Number(n) => n.to_string(), Value::Bool(b) => b.to_string(), _ => String::new() }
+            for k in path {
+                v = v.get(k).unwrap_or(&Value::Null);
+            }
+            match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => String::new(),
+            }
         };
-        self.ask_each_time = self.config["download"]["ask_each_time"].as_bool().unwrap_or(false);
-        self.skip_hidden = self.config["upload"]["skip_hidden_files"].as_bool().unwrap_or(false);
-        self.close_behavior = if self.config["ui"]["close_behavior"].as_str() == Some("minimize_to_tray") { 1 } else { 0 };
+        self.ask_each_time = self.config["download"]["ask_each_time"]
+            .as_bool()
+            .unwrap_or(false);
+        self.skip_hidden = self.config["upload"]["skip_hidden_files"]
+            .as_bool()
+            .unwrap_or(false);
+        self.close_behavior =
+            if self.config["ui"]["close_behavior"].as_str() == Some("minimize_to_tray") {
+                1
+            } else {
+                0
+            };
         self.theme = match self.config["ui"]["theme"].as_str() {
             Some("light") => 0,
             Some("dark") => 1,
@@ -291,11 +457,23 @@ impl SettingsView {
             .unwrap_or(false);
         let vals = [
             (self.download_dir.clone(), g(&["download", "download_dir"])),
-            (self.dl_threads.clone(), g(&["download", "max_global_threads"])),
-            (self.dl_concurrent.clone(), g(&["download", "max_concurrent_tasks"])),
+            (
+                self.dl_threads.clone(),
+                g(&["download", "max_global_threads"]),
+            ),
+            (
+                self.dl_concurrent.clone(),
+                g(&["download", "max_concurrent_tasks"]),
+            ),
             (self.dl_retries.clone(), g(&["download", "max_retries"])),
-            (self.ul_threads.clone(), g(&["upload", "max_global_threads"])),
-            (self.ul_concurrent.clone(), g(&["upload", "max_concurrent_tasks"])),
+            (
+                self.ul_threads.clone(),
+                g(&["upload", "max_global_threads"]),
+            ),
+            (
+                self.ul_concurrent.clone(),
+                g(&["upload", "max_concurrent_tasks"]),
+            ),
             (self.ul_retries.clone(), g(&["upload", "max_retries"])),
         ];
         let wh = self.window_handle;
@@ -317,15 +495,35 @@ impl SettingsView {
         let mut cfg = self.config.clone();
         cfg["download"]["download_dir"] = json!(new_dir);
         cfg["download"]["ask_each_time"] = json!(self.ask_each_time);
-        if let Ok(n) = rd(&self.dl_threads).parse::<u64>() { cfg["download"]["max_global_threads"] = json!(n); }
-        if let Ok(n) = rd(&self.dl_concurrent).parse::<u64>() { cfg["download"]["max_concurrent_tasks"] = json!(n); }
-        if let Ok(n) = rd(&self.dl_retries).parse::<u64>() { cfg["download"]["max_retries"] = json!(n); }
-        if let Ok(n) = rd(&self.ul_threads).parse::<u64>() { cfg["upload"]["max_global_threads"] = json!(n); }
-        if let Ok(n) = rd(&self.ul_concurrent).parse::<u64>() { cfg["upload"]["max_concurrent_tasks"] = json!(n); }
-        if let Ok(n) = rd(&self.ul_retries).parse::<u64>() { cfg["upload"]["max_retries"] = json!(n); }
+        if let Ok(n) = rd(&self.dl_threads).parse::<u64>() {
+            cfg["download"]["max_global_threads"] = json!(n);
+        }
+        if let Ok(n) = rd(&self.dl_concurrent).parse::<u64>() {
+            cfg["download"]["max_concurrent_tasks"] = json!(n);
+        }
+        if let Ok(n) = rd(&self.dl_retries).parse::<u64>() {
+            cfg["download"]["max_retries"] = json!(n);
+        }
+        if let Ok(n) = rd(&self.ul_threads).parse::<u64>() {
+            cfg["upload"]["max_global_threads"] = json!(n);
+        }
+        if let Ok(n) = rd(&self.ul_concurrent).parse::<u64>() {
+            cfg["upload"]["max_concurrent_tasks"] = json!(n);
+        }
+        if let Ok(n) = rd(&self.ul_retries).parse::<u64>() {
+            cfg["upload"]["max_retries"] = json!(n);
+        }
         cfg["upload"]["skip_hidden_files"] = json!(self.skip_hidden);
-        cfg["ui"]["close_behavior"] = json!(if self.close_behavior == 1 { "minimize_to_tray" } else { "close" });
-        cfg["ui"]["theme"] = json!(match self.theme { 0 => "light", 1 => "dark", _ => "system" });
+        cfg["ui"]["close_behavior"] = json!(if self.close_behavior == 1 {
+            "minimize_to_tray"
+        } else {
+            "close"
+        });
+        cfg["ui"]["theme"] = json!(match self.theme {
+            0 => "light",
+            1 => "dark",
+            _ => "system",
+        });
         cfg["ui"]["check_update_on_startup"] = json!(self.check_update_on_startup);
         let show_minimized_progress = self.show_minimized_progress;
         cfg["ui"]["show_minimized_progress"] = json!(show_minimized_progress);
@@ -342,7 +540,8 @@ impl SettingsView {
                     Ok(_) => {
                         this.dirty = false;
                         this.config["download"]["download_dir"] = json!(new_dir_state);
-                        this.config["ui"]["show_minimized_progress"] = json!(show_minimized_progress);
+                        this.config["ui"]["show_minimized_progress"] =
+                            json!(show_minimized_progress);
                         this.controller.update(cx, |controller, _| {
                             controller.set_minimized_progress(show_minimized_progress);
                         });
@@ -362,7 +561,8 @@ impl SettingsView {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn apply_theme(&self, cx: &mut Context<Self>) {
@@ -375,83 +575,170 @@ impl SettingsView {
     }
 
     fn switch_account(&mut self, uid: u64, cx: &mut Context<Self>) {
+        if self.action_busy.is_some() { return; }
+        self.action_busy = Some(format!("switch:{uid}"));
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.switch_account(uid).await }).await;
-            let _ = this.update(cx, |this, cx| { if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.load_accounts(cx); } });
-        }).detach();
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = None;
+                if let Err(e) = r {
+                    this.toast(cx, ToastKind::Error, e.message());
+                } else {
+                    this.load_accounts(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn delete_account(&mut self, uid: u64, cx: &mut Context<Self>) {
+        if self.action_busy.is_some() { return; }
+        self.action_busy = Some(format!("del-account:{uid}"));
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
-            let r = api::call_api(&rt, move || async move { a.delete_account(uid, true).await }).await;
-            let _ = this.update(cx, |this, cx| { if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.load_accounts(cx); } });
-        }).detach();
+            let r = api::call_api(
+                &rt,
+                move || async move { a.delete_account(uid, true).await },
+            )
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = None;
+                if let Err(e) = r {
+                    this.toast(cx, ToastKind::Error, e.message());
+                } else {
+                    this.load_accounts(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn gen_key(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy.is_some() { return; }
+        self.action_busy = Some("gen-key".into());
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
-            let r = api::call_api(&rt, move || async move { a.generate_encryption_key(Some("aes-256-gcm")).await }).await;
+            let r = api::call_api(&rt, move || async move {
+                a.generate_encryption_key(Some("aes-256-gcm")).await
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
-                match r { Ok(_) => { this.toast(cx, ToastKind::Success, "密钥已生成"); this.load_all(cx); } Err(e) => this.toast(cx, ToastKind::Error, e.message()) }
+                this.action_busy = None;
+                match r {
+                    Ok(_) => {
+                        this.toast(cx, ToastKind::Success, "密钥已生成");
+                        this.load_all(cx);
+                    }
+                    Err(e) => this.toast(cx, ToastKind::Error, e.message()),
+                }
+                cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn export_key(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy.is_some() { return; }
+        self.action_busy = Some("export-key".into());
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let wh = self.window_handle;
         cx.spawn(async move |this, cx| {
             let a = api.clone();
-            let r = api::call_api(&rt, move || async move { a.export_encryption_key().await }).await;
+            let r =
+                api::call_api(&rt, move || async move { a.export_encryption_key().await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.action_busy = None;
                 match r {
-                    Ok(key) => { let _ = wh.update(cx, |_, w, cx| { cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(key.clone())); }); this.toast(cx, ToastKind::Success, "密钥已复制到剪贴板"); }
+                    Ok(key) => {
+                        let _ = wh.update(cx, |_, w, cx| {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(key.clone()));
+                        });
+                        this.toast(cx, ToastKind::Success, "密钥已复制到剪贴板");
+                    }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn delete_key(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy.is_some() { return; }
+        self.action_busy = Some("del-key".into());
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
-            let r = api::call_api(&rt, move || async move { a.delete_encryption_key(true).await }).await;
-            let _ = this.update(cx, |this, cx| { if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.toast(cx, ToastKind::Success, "密钥已删除"); this.load_all(cx); } });
-        }).detach();
+            let r = api::call_api(
+                &rt,
+                move || async move { a.delete_encryption_key(true).await },
+            )
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = None;
+                if let Err(e) = r {
+                    this.toast(cx, ToastKind::Error, e.message());
+                } else {
+                    this.toast(cx, ToastKind::Success, "密钥已删除");
+                    this.load_all(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn test_proxy(&mut self, cx: &mut Context<Self>) {
-        let proxy: purepan_backend::common::ProxyConfig = serde_json::from_value(self.config["network"]["proxy"].clone()).unwrap_or_default();
+        if self.action_busy.is_some() { return; }
+        self.action_busy = Some("test-proxy".into());
+        cx.notify();
+        let proxy: purepan_backend::common::ProxyConfig =
+            serde_json::from_value(self.config["network"]["proxy"].clone()).unwrap_or_default();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let (a, p) = (api.clone(), proxy.clone());
             let r = api::call_api(&rt, move || async move { a.test_proxy(&p).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.action_busy = None;
                 match r {
-                    Ok(resp) if resp.success => this.toast(cx, ToastKind::Success, format!("代理正常 ({}ms)", resp.latency_ms.unwrap_or(0))),
-                    Ok(resp) => this.toast(cx, ToastKind::Error, resp.error.unwrap_or_else(|| "代理失败".into())),
+                    Ok(resp) if resp.success => this.toast(
+                        cx,
+                        ToastKind::Success,
+                        format!("代理正常 ({}ms)", resp.latency_ms.unwrap_or(0)),
+                    ),
+                    Ok(resp) => this.toast(
+                        cx,
+                        ToastKind::Error,
+                        resp.error.unwrap_or_else(|| "代理失败".into()),
+                    ),
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
     fn account_avatar(&self, account: &AccountSummary, p: &Palette) -> AnyElement {
         if let Some(image) = self.avatars.get(&account.uid) {
             img(image.clone())
-                .size(px(36.))
+                .size(px(40.))
                 .rounded_full()
                 .object_fit(ObjectFit::Cover)
                 .border_1()
@@ -481,11 +768,12 @@ impl SettingsView {
                     });
                 }
             });
-        let picker = cx.new(|cx| {
-            LocalFilePicker::new(PickerMode::Directory, None, on_confirm, window, cx)
-        });
+        let picker =
+            cx.new(|cx| LocalFilePicker::new(PickerMode::Directory, None, on_confirm, window, cx));
         window.open_dialog(cx, move |d: Dialog, _, _| {
-            d.title("选择下载目录").width(px(640.)).child(picker.clone())
+            d.title("选择下载目录")
+                .width(px(640.))
+                .child(picker.clone())
         });
     }
 
@@ -507,7 +795,7 @@ impl Render for SettingsView {
             .justify_between()
             .child(
                 v_flex()
-                    .gap(space::XS)
+                    .gap(px(2.))
                     .child(
                         div()
                             .text_size(font::LG)
@@ -518,43 +806,93 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .text_size(font::XS)
-                            .text_color(p.muted),
+                            .text_color(p.muted)
+                            .child("管理账号、下载上传、安全与窗口偏好"),
                     ),
             )
-            .child(h_flex().when(self.saving, |d| {
-                d.child(
-                    div()
-                        .text_size(font::XS)
-                        .text_color(p.muted)
-                        .child("保存中…"),
-                )
-            }));
+            .child(if self.saving {
+                h_flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .px(space::MD)
+                    .py(px(5.))
+                    .rounded_full()
+                    .bg(p.primary_soft)
+                    .text_size(font::XS)
+                    .text_color(p.on_primary_soft)
+                    .child(Spinner::new().with_size(px(12.)).color(p.primary))
+                    .child("保存中…")
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(font::XS)
+                    .text_color(p.muted)
+                    .child("更改会自动保存")
+                    .into_any_element()
+            });
 
         // 账号
-        let mut account_card = card(&p).child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .child(card_title("账号", &p))
-                .child(
-                    Button::new("set-add-account")
-                        .small()
-                        .icon(IconName::Plus)
-                        .label("添加账号")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.controller.update(cx, |c, cx| c.add_account(cx));
-                        })),
-                ),
-        );
+        let action_busy = self.action_busy.clone();
+        let any_busy = action_busy.is_some();
+        let add_account = Button::new("set-add-account")
+            .small()
+            .icon(IconName::Plus)
+            .label("添加账号")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.controller.update(cx, |c, cx| c.add_account(cx));
+            }))
+            .into_any_element();
+        let mut account_card = card(&p)
+            .child(section_header(
+                IconName::Users,
+                "账号",
+                "管理已登录的百度网盘账号",
+                &p,
+                Some(add_account),
+            ))
+            .child(divider(&p));
         if self.accounts.is_empty() {
             account_card = account_card.child(
-                div()
-                    .text_size(font::SM)
-                    .text_color(p.muted)
-                    .child("尚未登录账号"),
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .gap(space::SM)
+                    .px(px(20.))
+                    .py(px(32.))
+                    .child(
+                        div()
+                            .size(px(44.))
+                            .rounded(radius::XL)
+                            .bg(p.inset)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::UserRound)
+                                    .size(icon::MD)
+                                    .text_color(p.muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(font::SM)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child("尚未登录账号"),
+                    )
+                    .child(
+                        div()
+                            .text_size(font::XS)
+                            .text_color(p.muted)
+                            .child("添加百度网盘账号后即可管理文件与传输"),
+                    ),
             );
         }
-        for a in &self.accounts {
+        for (index, a) in self.accounts.iter().enumerate() {
+            if index > 0 {
+                account_card = account_card.child(row_divider(&p));
+            }
             let uid = a.uid;
             let active = a.is_active;
             let name = a
@@ -564,151 +902,193 @@ impl Render for SettingsView {
                 .unwrap_or_else(|| a.username.clone());
             let uid_switch = uid;
             let uid_del = uid;
+            let switch_key = format!("switch:{uid}");
+            let del_key = format!("del-account:{uid}");
+            let switch_busy = action_busy.as_deref() == Some(switch_key.as_str());
+            let del_busy = action_busy.as_deref() == Some(del_key.as_str());
             account_card = account_card.child(
                 h_flex()
-                    .gap(space::MD)
+                    .w_full()
                     .items_center()
-                    .py(space::XXS)
+                    .gap(space::MD)
+                    .px(px(20.))
+                    .py(space::MD)
+                    .min_h(px(64.))
                     .child(self.account_avatar(a, &p))
                     .child(
-                        h_flex()
-                            .gap(space::SM)
-                            .items_center()
+                        v_flex()
                             .flex_1()
                             .min_w_0()
+                            .gap(px(2.))
                             .child(
-                                div()
-                                    .text_size(font::MD)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text)
-                                    .truncate()
-                                    .child(name),
+                                h_flex()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(font::MD)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .child(name),
+                                    )
+                                    .when(active, |d| {
+                                        d.child(status_pill(
+                                            "当前使用",
+                                            p.success_soft,
+                                            p.on_success_soft,
+                                        ))
+                                    }),
                             )
                             .child(
                                 div()
                                     .text_size(font::XS)
                                     .text_color(p.muted)
-                                    .child(format!("· UID {uid}")),
-                            )
-                            .when(active, |d| {
-                                d.child(
-                                    div()
-                                        .px(space::SM)
-                                        .py(space::XXS)
-                                        .rounded_full()
-                                        .bg(p.success_soft)
-                                        .text_color(p.on_success_soft)
-                                        .text_size(font::XS)
-                                        .child("活跃"),
-                                )
-                            }),
+                                    .child(format!("UID {uid}")),
+                            ),
                     )
-                    .when(!active, |d| {
-                        d.child(
-                            Button::new(format!("set-switch-{uid}"))
-                                .small()
-                                .label("切换")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.switch_account(uid_switch, cx)
-                                })),
-                        )
-                    })
                     .child(
-                        Button::new(format!("set-del-{uid}"))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.delete_account(uid_del, cx)
-                            })),
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(space::XS)
+                            .when(!active, |d| {
+                                d.child(
+                                    Button::new(format!("set-switch-{uid}"))
+                                        .small()
+                                        .label("切换")
+                                        .loading(switch_busy)
+                                        .disabled(any_busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.switch_account(uid_switch, cx)
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new(format!("set-del-{uid}"))
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Trash)
+                                    .loading(del_busy)
+                                    .disabled(any_busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_account(uid_del, cx)
+                                    })),
+                            ),
                     ),
             );
         }
 
-        // 下载与上传
-        let mut dl_card = card(&p).child(card_title("下载与上传", &p));
-        dl_card = dl_card.child(
+        // 下载
+        let mut dl_card = card(&p)
+            .child(section_header(
+                IconName::Download,
+                "下载",
+                "下载目录、并发参数与下载前确认",
+                &p,
+                None,
+            ))
+            .child(divider(&p));
+        dl_card = dl_card.child(setting_row(
+            &p,
+            "下载目录",
+            Some("文件默认保存到该目录"),
             h_flex()
-                .gap(space::MD)
+                .flex_1()
+                .min_w_0()
                 .items_center()
-                .child(row_label("下载目录", &p))
-                .child(div().flex_1().min_w_0().child(Input::new(&self.download_dir).large()))
+                .gap(space::SM)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.download_dir)),
+                )
                 .child(
                     Button::new("set-pick-dir")
                         .small()
-                        .label("选择")
-                        .h(px(44.))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.pick_download_dir(window, cx)
-                        })),
+                        .label("选择目录")
+                        .h(px(32.))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.pick_download_dir(window, cx)),
+                        ),
                 ),
-        );
-        dl_card = dl_card.child(
+        ));
+        dl_card = dl_card.child(row_divider(&p));
+        dl_card = dl_card.child(setting_row(
+            &p,
+            "下载并发",
+            Some("线程 / 并发任务 / 重试次数"),
             h_flex()
-                .gap(space::MD)
                 .items_center()
-                .child(row_label("每次下载前询问", &p))
-                .child(
-                    Switch::new("set-ask")
-                        .checked(self.ask_each_time)
-                        .on_change(cx.listener(|this, checked, _, cx| {
-                            this.ask_each_time = *checked;
-                            this.dirty = true;
-                            this.save(cx);
-                            cx.notify();
-                        })),
-                ),
-        );
-        dl_card = dl_card.child(
+                .gap(space::LG)
+                .child(num_field("线程", &self.dl_threads, &p))
+                .child(num_field("并发", &self.dl_concurrent, &p))
+                .child(num_field("重试", &self.dl_retries, &p)),
+        ));
+        dl_card = dl_card.child(row_divider(&p));
+        dl_card = dl_card.child(setting_row(
+            &p,
+            "每次下载前询问",
+            Some("开始下载前逐个确认文件"),
+            Switch::new("set-ask")
+                .checked(self.ask_each_time)
+                .on_change(cx.listener(|this, checked, _, cx| {
+                    this.ask_each_time = *checked;
+                    this.dirty = true;
+                    this.save(cx);
+                    cx.notify();
+                })),
+        ));
+
+        // 上传
+        let mut ul_card = card(&p)
+            .child(section_header(
+                IconName::Upload,
+                "上传",
+                "上传并发与文件过滤",
+                &p,
+                None,
+            ))
+            .child(divider(&p));
+        ul_card = ul_card.child(setting_row(
+            &p,
+            "上传并发",
+            Some("线程 / 并发任务 / 重试次数"),
             h_flex()
-                .gap(space::MD)
                 .items_center()
-                .child(row_label("下载并发", &p))
-                .child(
-                    h_flex()
-                        .gap(space::XL)
-                        .items_center()
-                        .child(num_field("线程", &self.dl_threads, &p))
-                        .child(num_field("并发", &self.dl_concurrent, &p))
-                        .child(num_field("重试", &self.dl_retries, &p)),
-                ),
-        );
-        dl_card = dl_card.child(divider(&p));
-        dl_card = dl_card.child(
-            h_flex()
-                .gap(space::MD)
-                .items_center()
-                .child(row_label("上传并发", &p))
-                .child(
-                    h_flex()
-                        .gap(space::XL)
-                        .items_center()
-                        .child(num_field("线程", &self.ul_threads, &p))
-                        .child(num_field("并发", &self.ul_concurrent, &p))
-                        .child(num_field("重试", &self.ul_retries, &p)),
-                ),
-        );
-        dl_card = dl_card.child(
-            h_flex()
-                .gap(space::MD)
-                .items_center()
-                .child(row_label("跳过隐藏文件", &p))
-                .child(
-                    Switch::new("set-hidden")
-                        .checked(self.skip_hidden)
-                        .on_change(cx.listener(|this, checked, _, cx| {
-                            this.skip_hidden = *checked;
-                            this.dirty = true;
-                            this.save(cx);
-                            cx.notify();
-                        })),
-                ),
-        );
+                .gap(space::LG)
+                .child(num_field("线程", &self.ul_threads, &p))
+                .child(num_field("并发", &self.ul_concurrent, &p))
+                .child(num_field("重试", &self.ul_retries, &p)),
+        ));
+        ul_card = ul_card.child(row_divider(&p));
+        ul_card = ul_card.child(setting_row(
+            &p,
+            "跳过隐藏文件",
+            Some("上传时忽略以 . 开头的文件"),
+            Switch::new("set-hidden")
+                .checked(self.skip_hidden)
+                .on_change(cx.listener(|this, checked, _, cx| {
+                    this.skip_hidden = *checked;
+                    this.dirty = true;
+                    this.save(cx);
+                    cx.notify();
+                })),
+        ));
 
         // 安全与网络
+        let has_key = matches!(&self.enc, Some(e) if e.has_key);
         let enc_text = match &self.enc {
             Some(e) if e.has_key => format!("已启用 · {}", e.algorithm),
             _ => "未配置密钥".to_string(),
+        };
+        let enc_pill = if has_key {
+            status_pill(&enc_text, p.success_soft, p.on_success_soft)
+        } else {
+            status_pill(&enc_text, p.inset, p.muted)
         };
         let proxy_type = self.config["network"]["proxy"]["proxy_type"]
             .as_str()
@@ -718,153 +1098,176 @@ impl Render for SettingsView {
         } else {
             format!("代理（{proxy_type}）")
         };
-        let mut sec_card = card(&p).child(card_title("安全与网络", &p));
-        sec_card = sec_card.child(
+        let mut sec_card = card(&p)
+            .child(section_header(
+                IconName::ShieldCheck,
+                "安全与网络",
+                "本地加密密钥与网络代理",
+                &p,
+                None,
+            ))
+            .child(divider(&p));
+        sec_card = sec_card.child(setting_row(
+            &p,
+            "加密密钥",
+            Some("用于加密保存登录会话与配置"),
             h_flex()
-                .gap(space::MD)
+                .flex_1()
+                .min_w_0()
                 .items_center()
-                .child(row_label("加密密钥", &p))
+                .gap(space::SM)
+                .child(div().flex_1().min_w_0().child(enc_pill))
                 .child(
-                    div()
-                        .flex_1()
-                        .text_size(font::SM)
-                        .text_color(p.muted)
-                        .child(enc_text),
+                    Button::new("set-gen-key")
+                        .small()
+                        .label("生成")
+                        .loading(action_busy.as_deref() == Some("gen-key"))
+                        .disabled(any_busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.gen_key(cx))),
                 )
                 .child(
-                    h_flex()
-                        .gap(space::SM)
-                        .child(
-                            Button::new("set-gen-key")
-                                .small()
-                                .label("生成")
-                                .on_click(cx.listener(|this, _, _, cx| this.gen_key(cx))),
-                        )
-                        .child(
-                            Button::new("set-export-key")
-                                .small()
-                                .label("导出")
-                                .on_click(cx.listener(|this, _, _, cx| this.export_key(cx))),
-                        )
-                        .child(
-                            Button::new("set-del-key")
-                                .small()
-                                .label("删除")
-                                .bg(p.danger_soft)
-                                .text_color(p.on_danger_soft)
-                                .on_click(cx.listener(|this, _, _, cx| this.delete_key(cx))),
-                        ),
+                    Button::new("set-export-key")
+                        .small()
+                        .label("导出")
+                        .loading(action_busy.as_deref() == Some("export-key"))
+                        .disabled(any_busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.export_key(cx))),
+                )
+                .child(
+                    Button::new("set-del-key")
+                        .small()
+                        .label("删除")
+                        .bg(p.danger_soft)
+                        .text_color(p.on_danger_soft)
+                        .loading(action_busy.as_deref() == Some("del-key"))
+                        .disabled(any_busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.delete_key(cx))),
                 ),
-        );
-        sec_card = sec_card.child(divider(&p));
-        sec_card = sec_card.child(
+        ));
+        sec_card = sec_card.child(row_divider(&p));
+        sec_card = sec_card.child(setting_row(
+            &p,
+            "网络代理",
+            Some("访问网盘接口使用的代理模式"),
             h_flex()
-                .gap(space::MD)
+                .flex_1()
+                .min_w_0()
                 .items_center()
-                .child(row_label("网络代理", &p))
+                .gap(space::SM)
                 .child(
                     h_flex()
-                        .gap(space::SM)
-                        .items_center()
                         .flex_1()
-                        .child(div().text_size(font::SM).text_color(p.text).child(proxy_text))
-                        .child(div().size(px(7.)).rounded_full().bg(p.success_text)),
+                        .min_w_0()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(div().size(px(7.)).rounded_full().bg(p.success_text))
+                        .child(
+                            div()
+                                .text_size(font::SM)
+                                .text_color(p.text)
+                                .child(proxy_text),
+                        ),
                 )
                 .child(
                     Button::new("set-test-proxy")
                         .small()
                         .label("测试连接")
+                        .loading(action_busy.as_deref() == Some("test-proxy"))
+                        .disabled(any_busy)
                         .on_click(cx.listener(|this, _, _, cx| this.test_proxy(cx))),
                 ),
-        );
+        ));
 
         // 窗口与关于
-        let mut win_card = card(&p).child(card_title("窗口与关于", &p));
-        win_card = win_card.child(
-            h_flex()
-                .gap(space::MD)
-                .items_center()
-                .child(row_label("外观主题", &p))
-                .child(
-                    h_flex()
-                        .gap(space::XXS)
-                        .p(space::XXS)
-                        .rounded(radius::MD)
-                        .bg(p.inset)
-                        .child(seg_item(
-                            "浅色",
-                            self.theme == 0,
-                            &p,
-                            cx.listener(|this, _, _, cx| {
-                                this.theme = 0;
-                                this.apply_theme(cx);
-                                this.dirty = true;
-                                this.save(cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(seg_item(
-                            "深色",
-                            self.theme == 1,
-                            &p,
-                            cx.listener(|this, _, _, cx| {
-                                this.theme = 1;
-                                this.apply_theme(cx);
-                                this.dirty = true;
-                                this.save(cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(seg_item(
-                            "跟随系统",
-                            self.theme == 2,
-                            &p,
-                            cx.listener(|this, _, _, cx| {
-                                this.theme = 2;
-                                this.apply_theme(cx);
-                                this.dirty = true;
-                                this.save(cx);
-                                cx.notify();
-                            }),
-                        )),
-                ),
-        );
-        win_card = win_card.child(divider(&p));
-        win_card = win_card.child(
-            h_flex()
-                .gap(space::MD)
-                .items_center()
-                .child(row_label("关闭按钮行为", &p))
-                .child(
-                    h_flex()
-                        .gap(space::XXS)
-                        .p(space::XXS)
-                        .rounded(radius::MD)
-                        .bg(p.inset)
-                        .child(seg_item(
-                            "退出程序",
-                            self.close_behavior == 0,
-                            &p,
-                            cx.listener(|this, _, _, cx| {
-                                this.close_behavior = 0;
-                                this.dirty = true;
-                                this.save(cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(seg_item(
-                            "后台运行",
-                            self.close_behavior == 1,
-                            &p,
-                            cx.listener(|this, _, _, cx| {
-                                this.close_behavior = 1;
-                                this.dirty = true;
-                                this.save(cx);
-                                cx.notify();
-                            }),
-                        )),
-                ),
-        );
+        let mut win_card = card(&p)
+            .child(section_header(
+                IconName::AppWindow,
+                "窗口与关于",
+                "外观主题、后台行为与版本更新",
+                &p,
+                None,
+            ))
+            .child(divider(&p));
+        win_card = win_card.child(setting_row(
+            &p,
+            "外观主题",
+            Some("浅色、深色或跟随系统外观"),
+            segmented(
+                &p,
+                vec![
+                    seg_item(
+                        "浅色",
+                        self.theme == 0,
+                        &p,
+                        cx.listener(|this, _, _, cx| {
+                            this.theme = 0;
+                            this.apply_theme(cx);
+                            this.dirty = true;
+                            this.save(cx);
+                            cx.notify();
+                        }),
+                    ),
+                    seg_item(
+                        "深色",
+                        self.theme == 1,
+                        &p,
+                        cx.listener(|this, _, _, cx| {
+                            this.theme = 1;
+                            this.apply_theme(cx);
+                            this.dirty = true;
+                            this.save(cx);
+                            cx.notify();
+                        }),
+                    ),
+                    seg_item(
+                        "跟随系统",
+                        self.theme == 2,
+                        &p,
+                        cx.listener(|this, _, _, cx| {
+                            this.theme = 2;
+                            this.apply_theme(cx);
+                            this.dirty = true;
+                            this.save(cx);
+                            cx.notify();
+                        }),
+                    ),
+                ],
+            ),
+        ));
+        win_card = win_card.child(row_divider(&p));
+        win_card = win_card.child(setting_row(
+            &p,
+            "关闭按钮行为",
+            Some("关闭窗口时退出程序或隐藏到系统托盘"),
+            segmented(
+                &p,
+                vec![
+                    seg_item(
+                        "退出程序",
+                        self.close_behavior == 0,
+                        &p,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_behavior = 0;
+                            this.dirty = true;
+                            this.save(cx);
+                            cx.notify();
+                        }),
+                    ),
+                    seg_item(
+                        "后台运行",
+                        self.close_behavior == 1,
+                        &p,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_behavior = 1;
+                            this.dirty = true;
+                            this.save(cx);
+                            cx.notify();
+                        }),
+                    ),
+                ],
+            ),
+        ));
+        win_card = win_card.child(row_divider(&p));
         let progress_supported = crate::shell::task_progress::is_supported(window);
         let progress_switch = Switch::new("set-minimized-progress")
             .accessibility_label("后台运行时显示任务进度")
@@ -875,44 +1278,48 @@ impl Render for SettingsView {
                 this.dirty = true;
                 this.save(cx);
             }));
-        win_card = win_card.child(divider(&p)).child(
+        let progress_control = if progress_supported {
+            progress_switch
+        } else {
+            progress_switch.tooltip("当前窗口系统不支持任务进度悬浮条")
+        };
+        win_card = win_card.child(setting_row(
+            &p,
+            "后台运行时显示任务进度",
+            Some("在桌面右下角显示可拖动的精简进度卡片"),
+            progress_control,
+        ));
+        win_card = win_card.child(row_divider(&p));
+        win_card = win_card.child(setting_row(
+            &p,
+            "启动时检查更新",
+            Some("启动后静默检查新版本"),
+            Switch::new("set-check-update")
+                .checked(self.check_update_on_startup)
+                .on_change(cx.listener(|this, checked, _, cx| {
+                    this.check_update_on_startup = *checked;
+                    this.dirty = true;
+                    this.save(cx);
+                    cx.notify();
+                })),
+        ));
+        win_card = win_card.child(row_divider(&p));
+        win_card = win_card.child(setting_row(
+            &p,
+            "版本",
+            Some("当前应用版本与更新检查"),
             h_flex()
-                .gap(space::MD)
+                .flex_1()
                 .items_center()
-                .child(row_label("后台运行时显示任务进度", &p).w(px(176.)))
-                .child(if progress_supported {
-                    progress_switch
-                } else {
-                    progress_switch.tooltip("当前窗口系统不支持任务进度悬浮条")
-                }),
-        );
-        win_card = win_card.child(divider(&p));
-        win_card = win_card.child(
-            h_flex()
-                .gap(space::MD)
-                .items_center()
-                .child(row_label("启动时检查更新", &p))
-                .child(
-                    Switch::new("set-check-update")
-                        .checked(self.check_update_on_startup)
-                        .on_change(cx.listener(|this, checked, _, cx| {
-                            this.check_update_on_startup = *checked;
-                            this.dirty = true;
-                            this.save(cx);
-                            cx.notify();
-                        })),
-                ),
-        );
-        win_card = win_card.child(divider(&p));
-        win_card = win_card.child(
-            h_flex()
-                .gap(space::MD)
-                .items_center()
-                .child(row_label("版本", &p))
+                .justify_between()
                 .child(
                     div()
-                        .flex_1()
-                        .text_size(font::SM)
+                        .px(space::SM)
+                        .py(px(2.))
+                        .rounded(radius::SM)
+                        .bg(p.inset)
+                        .text_size(font::XS)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(p.muted)
                         .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                 )
@@ -920,21 +1327,22 @@ impl Render for SettingsView {
                     Button::new("set-check-update-now")
                         .small()
                         .label("检查更新")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_update_dialog(window, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_update_dialog(window, cx)),
+                        ),
                 ),
-        );
+        ));
 
         let page = v_flex()
             .w_full()
-            .max_w(px(920.))
+            .max_w(px(900.))
             .gap(space::LG)
-            .px(space::XXL)
-            .py(space::XXL)
+            .px(px(28.))
+            .py(px(24.))
             .child(header)
             .child(account_card)
             .child(dl_card)
+            .child(ul_card)
             .child(sec_card)
             .child(win_card);
 

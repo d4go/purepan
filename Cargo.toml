@@ -10,10 +10,10 @@ incremental = true
 debug = 0
 
 # GPUI 及其布局/渲染依赖在 dev 下也优化,否则界面卡顿(官方安装指南建议)
-[profile.dev.package.gpui-pre]
+[profile.dev.package.gpui]
 opt-level = 3
 
-[profile.dev.package.gpui-pre-platform]
+[profile.dev.package.gpui_platform]
 opt-level = 3
 
 [profile.dev.package.gpui-component]
@@ -31,7 +31,7 @@ opt-level = 3
 [profile.dev.package.taffy]
 opt-level = 3
 
-[profile.dev.package.rustybuzz]
+[profile.dev.package.harfrust]
 opt-level = 3
 
 [profile.dev.package.ttf-parser]

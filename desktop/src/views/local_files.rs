@@ -10,11 +10,11 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
-    Icon, InteractiveElementExt as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, Icon, InteractiveElementExt as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, AppContext as _, Context, Entity, Focusable, FontWeight, Hsla,
+    AnyElement, AnyWindowHandle, AppContext as _, Context, Entity, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
@@ -24,6 +24,7 @@ use crate::api::{self, ApiClient};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::{file_browser, task_ui, toast};
 use crate::design::{self, Palette, font, icon, radius, space};
+use crate::file_icons;
 use crate::state::Backend;
 use crate::util;
 
@@ -36,6 +37,15 @@ fn format_mtime(iso: &str) -> String {
     }
     chrono::DateTime::parse_from_rfc3339(iso)
         .map(|t| util::format_relative_time(t.timestamp()))
+        .unwrap_or_else(|_| iso.to_string())
+}
+
+fn format_mtime_list(iso: &str) -> String {
+    if iso.is_empty() {
+        return "-".into();
+    }
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|t| util::format_list_time(t.timestamp()))
         .unwrap_or_else(|_| iso.to_string())
 }
 
@@ -65,6 +75,7 @@ pub struct LocalFilesView {
     hovered: Option<String>,
     open_menu: Option<String>,
     delete_targets: Vec<FileEntry>,
+    busy: bool,
     window_handle: AnyWindowHandle,
     rt: tokio::runtime::Handle,
     api: Arc<ApiClient>,
@@ -118,6 +129,7 @@ impl LocalFilesView {
             hovered: None,
             open_menu: None,
             delete_targets: Vec::new(),
+            busy: false,
             window_handle: window.window_handle(),
             rt,
             api,
@@ -246,6 +258,14 @@ impl LocalFilesView {
             .collect()
     }
 
+    fn select_all(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.selected.clear();
+        if checked {
+            self.selected.extend(self.entries.iter().map(|e| e.path.clone()));
+        }
+        cx.notify();
+    }
+
     fn toast(&self, cx: &mut Context<Self>, kind: ToastKind, msg: impl Into<String>) {
         let msg = msg.into();
         let wh = self.window_handle;
@@ -293,31 +313,43 @@ impl LocalFilesView {
             return;
         }
         self.delete_targets = files;
+        self.busy = false;
         let count = self.delete_targets.len();
         let view = cx.entity().clone();
-        let view2 = view.clone();
-        window.open_dialog(cx, move |dialog: Dialog, _, _| {
-            let view3 = view2.clone();
+        let busy_view = view.clone();
+        window.open_dialog(cx, move |dialog: Dialog, _, cx| {
+            let busy = busy_view.read(cx).busy;
+            let view3 = view.clone();
+            let view_ok = view.clone();
             dialog.title("删除本地文件").width(px(460.))
                 .child(format!("确定删除选中的 {count} 项吗?本地文件删除后不可恢复!"))
                 .footer(h_flex().gap_2().justify_end()
-                    .child(Button::new("ld-cancel").label("取消").on_click(|_, w, cx| w.close_dialog(cx)))
-                    .child(Button::new("ld-ok").danger().label("删除").on_click(move |_, _, cx| {
+                    .child(Button::new("ld-cancel").label("取消").disabled(busy).on_click(|_, w, cx| w.close_dialog(cx)))
+                    .child(Button::new("ld-ok").danger().label("删除").loading(busy).disabled(busy).on_click(move |_, _, cx| {
                         view3.update(cx, |v, cx| v.confirm_delete(cx));
                     })))
-                .on_ok({ let v = view2.clone(); move |_, _, cx| { v.update(cx, |v, cx| v.confirm_delete(cx)); true } })
+                .on_ok(move |_, _, cx| {
+                    view_ok.update(cx, |v, cx| v.confirm_delete(cx));
+                    false
+                })
         });
     }
 
     fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let paths: Vec<String> = self.delete_targets.iter().map(|e| e.path.clone()).collect();
         if paths.is_empty() { return; }
+        self.busy = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let (api2, paths2) = (api.clone(), paths.clone());
             let result = api::call_api(&rt, move || async move { api2.delete_local_files(&paths2).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.busy = false;
                 match result {
                     Ok(data) => {
                         let _ = this.window_handle.update(cx, |_, w, cx| w.close_all_dialogs(cx));
@@ -326,6 +358,7 @@ impl LocalFilesView {
                     }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
@@ -356,6 +389,29 @@ impl LocalFilesView {
         let dir = self.current_dir.clone();
         let base = if self.base_dir.is_empty() { dir.clone() } else { self.base_dir.clone() };
         let mut row = h_flex().gap(space::SM).items_center().text_size(font::MD);
+        if dir != base {
+            let parent = std::path::Path::new(&dir)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| base.clone());
+            let hover_bg = p.primary_soft;
+            row = row.child(
+                div()
+                    .id("local-back")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .px(space::XS)
+                    .py(px(2.))
+                    .rounded(radius::SM)
+                    .text_size(font::SM)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.primary_text)
+                    .hover(move |style| style.bg(hover_bg))
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(parent.clone(), cx)))
+                    .child("返回上一级"),
+            );
+            row = row.child(div().flex_shrink_0().w(px(1.)).h(px(14.)).bg(p.border));
+        }
         row = row.child(self.crumb("本地文件".into(), base.clone(), dir == base, p, cx));
         let rel = dir.strip_prefix(&base).unwrap_or("").to_string();
         let mut acc = base.trim_end_matches('/').to_string();
@@ -368,6 +424,67 @@ impl LocalFilesView {
             row = row.child(self.crumb((*part).to_string(), acc.clone(), current, p, cx));
         }
         row.into_any_element()
+    }
+
+    fn render_view_toggle_button(
+        id: &'static str,
+        icon: IconName,
+        active: bool,
+        mode: ViewMode,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active_bg = p.card;
+        let active_fg = p.primary_text;
+        let idle_fg = p.muted;
+        let hover_fg = p.text;
+        div()
+            .id(id)
+            .h(px(26.))
+            .w(px(30.))
+            .rounded(radius::SM)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(active, |d| d.bg(active_bg))
+            .text_color(if active { active_fg } else { idle_fg })
+            .when(!active, |d| d.hover(move |style| style.text_color(hover_fg)))
+            .child(Icon::new(icon).size(px(15.)).text_color(if active { active_fg } else { idle_fg }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.view_mode != mode {
+                    this.view_mode = mode;
+                    this.hovered = None;
+                    this.open_menu = None;
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn render_view_toggle(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .rounded(radius::MD)
+            .bg(p.inset)
+            .p(px(2.))
+            .gap(px(1.))
+            .child(Self::render_view_toggle_button(
+                "local-view-list",
+                IconName::List,
+                self.view_mode == ViewMode::List,
+                ViewMode::List,
+                p,
+                cx,
+            ))
+            .child(Self::render_view_toggle_button(
+                "local-view-grid",
+                IconName::LayoutGrid,
+                self.view_mode == ViewMode::Grid,
+                ViewMode::Grid,
+                p,
+                cx,
+            ))
+            .into_any_element()
     }
 
     fn tool_icon(
@@ -431,15 +548,7 @@ impl LocalFilesView {
         let refresh_btn = Self::tool_icon("local-refresh", IconName::RefreshCw, move |this, _, cx| {
             this.reload(cx);
         }, cx);
-        let view_btn = Self::tool_icon(
-            "local-view",
-            if self.view_mode == ViewMode::Grid { IconName::LayoutGrid } else { IconName::List },
-            move |this, _, cx| {
-                this.view_mode = if this.view_mode == ViewMode::Grid { ViewMode::List } else { ViewMode::Grid };
-                cx.notify();
-            },
-            cx,
-        );
+        let view_toggle = self.render_view_toggle(p, cx);
 
         file_browser::header(
             self.render_breadcrumb(p, cx),
@@ -451,7 +560,7 @@ impl LocalFilesView {
                 .flex_shrink_0()
                 .when_some(delete_btn, |this, btn| this.child(btn))
                 .when_some(search_field, |this, field| this.child(field))
-                .child(view_btn)
+                .child(view_toggle)
                 .child(search_btn)
                 .child(refresh_btn),
             p,
@@ -459,15 +568,6 @@ impl LocalFilesView {
     }
 
     // ───────────────────────── 内容区 ─────────────────────────
-
-    fn file_visual(&self, e: &FileEntry, p: &Palette) -> (IconName, Hsla) {
-        if e.entry_type == EntryType::Directory {
-            (IconName::Folder, p.folder_icon)
-        } else {
-            let (icon, _, fg) = design::file_visual(&e.name, p.is_dark);
-            (icon, fg)
-        }
-    }
 
     fn menu_items(
         menu: PopupMenu,
@@ -499,17 +599,18 @@ impl LocalFilesView {
         let is_dir = e.entry_type == EntryType::Directory;
         let name = e.name.clone();
         let selected = self.selected.contains(&path);
-        let active = self.active_path.as_deref() == Some(path.as_str());
         let hovered = self.hovered.as_deref() == Some(path.as_str());
         let menu_open = self.open_menu.as_deref() == Some(path.as_str());
-        let show_actions = hovered || selected || menu_open;
-        let (icon, color) = self.file_visual(e, p);
+        let show_actions = hovered || menu_open;
+        let emphasized = show_actions;
+        let icon = file_icons::render_icon(&name, is_dir, 30.);
         let size_text = if is_dir {
             "-".to_string()
         } else {
             e.size.map(util::format_size).unwrap_or_else(|| "-".into())
         };
-        let time_text = format_mtime(&e.updated_at);
+        let type_text = if is_dir { "文件夹".to_string() } else { util::file_type(&name).to_string() };
+        let time_text = format_mtime_list(&e.updated_at);
 
         // 菜单展开期间保持按钮挂载,避免鼠标移到弹层上时被卸载
         let view_more = cx.entity().downgrade();
@@ -554,11 +655,16 @@ impl LocalFilesView {
 
         div()
             .id(gpui_kit::SharedString::from(format!("local-row:{path}")))
-            .h(px(48.))
-            .px(space::MD)
-            .rounded(radius::MD)
+            .flex()
+            .h(px(50.))
+            .px(space::SM)
+            .gap(space::MD)
+            .items_center()
+            .border_b_1()
+            .border_color(p.border)
             .cursor_pointer()
-            .when(hovered || selected || active, |d| d.bg(p.selected_bg))
+            .when(selected, |d| d.bg(p.primary_soft))
+            .when(!selected && (hovered || menu_open), |d| d.bg(p.selected_bg))
             .on_hover(cx.listener(move |this, hovered, _, cx| {
                 let path = hover_path.clone();
                 let next = if *hovered {
@@ -581,50 +687,62 @@ impl LocalFilesView {
                 this.open_entry(&dbl_entry, cx);
             }))
             .child(
-                h_flex()
+                div()
+                    .w(px(28.))
+                    .flex()
                     .items_center()
-                    .gap(space::MD)
-                    .size_full()
+                    .justify_center()
+                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .child(checkbox),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(space::SM)
+                    .items_center()
+                    .child(icon)
                     .child(
-                        div().w(px(28.)).child(if show_actions {
-                            checkbox.into_any_element()
-                        } else {
-                            div().into_any_element()
-                        }),
-                    )
-                    .child(Icon::new(icon).size(icon::LG).text_color(color))
-                    .child(
-                        div()
+                        h_flex()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_size(font::MD)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .w(px(120.))
-                            .text_center()
-                            .text_size(font::XS)
-                            .text_color(p.muted)
-                            .child(size_text),
-                    )
-                    .child(
-                        div()
-                            .w(px(170.))
-                            .pl(px(28.))
-                            .text_size(font::XS)
-                            .text_color(p.muted)
-                            .child(time_text),
-                    )
-                    .child(
-                        div().w(px(36.)).flex().justify_end().child(if show_actions {
-                            more.into_any_element()
-                        } else {
-                            div().into_any_element()
-                        }),
+                            .gap(px(4.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(font::MD)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if emphasized { p.primary_text } else { p.text })
+                                    .child(name),
+                            )
+                            .when(show_actions, |this| this.child(more)),
                     ),
+            )
+            .child(
+                div()
+                    .w(px(92.))
+                    .text_size(font::XS)
+                    .text_color(p.muted)
+                    .child(size_text),
+            )
+            .child(
+                div()
+                    .w(px(88.))
+                    .text_size(font::XS)
+                    .text_color(p.muted)
+                    .child(type_text),
+            )
+            .child(
+                div()
+                    .w(px(138.))
+                    .text_size(font::XS)
+                    .text_color(p.muted)
+                    .child(time_text),
             )
             .context_menu(move |menu, _, _| {
                 Self::menu_items(menu, ctx_entry.clone(), view_ctx.clone())
@@ -637,33 +755,11 @@ impl LocalFilesView {
         let is_dir = e.entry_type == EntryType::Directory;
         let name = e.name.clone();
         let selected = self.selected.contains(&path);
-        let active = self.active_path.as_deref() == Some(path.as_str());
         let hovered = self.hovered.as_deref() == Some(path.as_str());
         let menu_open = self.open_menu.as_deref() == Some(path.as_str());
-        let show_actions = hovered || selected || menu_open;
-
-        let tile: AnyElement = if is_dir {
-            div()
-                .size(px(44.))
-                .rounded(radius::LG)
-                .bg(p.folder_tile(false))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::Folder).size(icon::LG).text_color(p.on_folder_tile))
-                .into_any_element()
-        } else {
-            let (icon, bg, fg) = design::file_visual(&name, p.is_dark);
-            div()
-                .size(px(44.))
-                .rounded(radius::LG)
-                .bg(bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(icon).size(icon::LG).text_color(fg))
-                .into_any_element()
-        };
+        let show_actions = hovered || menu_open || selected;
+        let emphasized = hovered || menu_open;
+        let icon = file_icons::render_icon(&name, is_dir, 58.);
 
         let meta = if is_dir {
             format_mtime(&e.updated_at)
@@ -718,13 +814,13 @@ impl LocalFilesView {
         div()
             .id(gpui_kit::SharedString::from(format!("local-card:{path}")))
             .relative()
-            .w(px(200.))
-            .h(px(176.))
-            .rounded(radius::XL)
+            .w(px(160.))
+            .h(px(164.))
+            .rounded(radius::LG)
             .bg(p.card)
             .border(px(1.))
-            .border_color(if selected || active { p.primary } else { p.border })
-            .shadow(p.card_shadow(hovered))
+            .border_color(if selected { p.primary } else { p.border })
+            .shadow(p.card_shadow(hovered || selected))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered, _, cx| {
                 let path = hover_path.clone();
@@ -752,20 +848,24 @@ impl LocalFilesView {
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .gap(space::MD)
-                    .px(space::LG)
-                    .child(tile)
+                    .gap(space::SM)
+                    .px(space::MD)
+                    .child(icon)
                     .child(
                         div()
                             .w_full()
                             .text_center()
                             .truncate()
-                            .text_size(font::MD)
+                            .text_size(font::SM)
                             .font_weight(FontWeight::MEDIUM)
+                            .text_color(if emphasized { p.primary_text } else { p.text })
                             .child(name),
                     )
                     .child(
                         div()
+                            .w_full()
+                            .text_center()
+                            .truncate()
                             .text_size(font::XS)
                             .text_color(p.muted)
                             .child(meta),
@@ -789,6 +889,51 @@ impl LocalFilesView {
             .context_menu(move |menu, _, _| {
                 Self::menu_items(menu, ctx_entry.clone(), view_ctx.clone())
             })
+            .into_any_element()
+    }
+
+    fn render_table_header(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let all_selected = !self.entries.is_empty()
+            && self.entries.iter().all(|e| self.selected.contains(&e.path));
+        let view = cx.entity().downgrade();
+        h_flex()
+            .h(px(38.))
+            .px(space::SM)
+            .gap(space::MD)
+            .items_center()
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .w(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        Checkbox::new("local-select-all")
+                            .checked(all_selected)
+                            .on_change(move |checked, _, cx| {
+                                let checked = *checked;
+                                let _ = view.update(cx, |v, cx| v.select_all(checked, cx));
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(30. + 8.))
+                    .text_size(font::XS)
+                    .text_color(p.muted)
+                    .child("文件名"),
+            )
+            .child(div().w(px(92.)).text_size(font::XS).text_color(p.muted).child("大小"))
+            .child(div().w(px(88.)).text_size(font::XS).text_color(p.muted).child("类型"))
+            .child(div().w(px(138.)).text_size(font::XS).text_color(p.muted).child("修改时间"))
             .into_any_element()
     }
 
@@ -858,14 +1003,15 @@ impl Render for LocalFilesView {
             let mut scroll = file_browser::scroll("local-scroll");
             match self.view_mode {
                 ViewMode::List => {
-                    let mut rows = v_flex().gap(space::XXS).child(file_browser::list_header(&p));
+                    let mut rows = v_flex();
+                    rows = rows.child(self.render_table_header(&p, cx));
                     for e in &self.entries {
                         rows = rows.child(self.render_list_row(e, &p, cx));
                     }
                     scroll = scroll.child(rows);
                 }
                 ViewMode::Grid => {
-                    let mut grid = div().flex().flex_wrap().gap(space::XL);
+                    let mut grid = div().flex().flex_wrap().gap(space::MD);
                     for e in &self.entries {
                         grid = grid.child(self.render_card(e, &p, cx));
                     }

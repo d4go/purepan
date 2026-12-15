@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod data_dir;
 pub mod native_window;
 pub mod task_progress;

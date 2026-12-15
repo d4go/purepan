@@ -6,9 +6,10 @@
 //! 进度条;`primary_text` / `danger_text` / `*_soft` 配对用于文字与胶囊。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    App, Background, BoxShadow, Hsla, linear_color_stop, linear_gradient, px, rgb,
+    AnyElement, App, Background, BoxShadow, Hsla, IntoElement, ParentElement as _, Styled as _,
+    div, linear_color_stop, linear_gradient, px, rgb,
 };
 
 /// 间距阶梯(与 gpui-base `SpacingTokens` 同值)。
@@ -191,8 +192,7 @@ impl Palette {
             (4.0, 20.0, if self.is_dark { 0.35 } else { 0.03 })
         };
         vec![
-            BoxShadow::new(px(0.), px(dy), rgb(0x0F172A).alpha(alpha).into())
-                .blur_radius(px(blur)),
+            BoxShadow::new(px(0.), px(dy), rgb(0x0F172A).alpha(alpha).into()).blur_radius(px(blur)),
         ]
     }
 
@@ -222,6 +222,50 @@ pub fn palette(cx: &App) -> Palette {
     }
 }
 
+/// 弹窗表单统一标签列宽(4 个中文字以内)。
+pub const FORM_LABEL_W: f32 = 80.;
+
+/// 弹窗/表单统一行:左侧固定宽度标签列,右侧控件列自动撑满,保证各行输入框左右对齐。
+pub fn form_row(
+    label: Option<&'static str>,
+    control: impl IntoElement,
+    p: &Palette,
+) -> AnyElement {
+    let label_el = div()
+        .w(px(FORM_LABEL_W))
+        .flex_shrink_0()
+        .text_size(font::MD)
+        .text_color(p.text);
+    let label_el = match label {
+        Some(text) => label_el.child(text),
+        None => label_el,
+    };
+    h_flex()
+        .w_full()
+        .gap(space::MD)
+        .items_center()
+        .child(label_el)
+        .child(div().flex_1().min_w_0().child(control))
+        .into_any_element()
+}
+
+/// 主界面背景与悬浮卡片共用的主题色玻璃材质(配合窗口 Blurred 背景)。
+pub fn glass_surface(p: &Palette) -> Background {
+    if p.is_dark {
+        linear_gradient(
+            160.,
+            linear_color_stop(rgb(0x1B2230).alpha(0.80), 0.0),
+            linear_color_stop(rgb(0x17283F).alpha(0.64), 1.0),
+        )
+    } else {
+        linear_gradient(
+            160.,
+            linear_color_stop(rgb(0xF8FBFF).alpha(0.84), 0.0),
+            linear_color_stop(rgb(0xDDEAFF).alpha(0.66), 1.0),
+        )
+    }
+}
+
 /// 文件类型 → (图标, 柔和底色, 前景色)。下载页与全部文件页共用,
 /// 保证视频/音乐/图片/压缩包/程序/表格/PDF/文档/代码等图标与配色一致。
 /// 暗色主题下底色退化为前景色的低透明度。
@@ -232,8 +276,9 @@ pub fn file_visual(filename: &str, is_dark: bool) -> (IconName, Hsla, Hsla) {
             (IconName::FileVideoCamera, 0xEDE9FE, 0x7C3AED)
         }
         "zip" | "rar" | "7z" | "tar" | "gz" => (IconName::FileArchive, 0xDBEAFE, 0x2563EB),
-        "exe" | "msi" | "app" | "apk" | "dmg" | "deb" | "rpm" | "pkg" | "ipa" | "appx"
-        | "msix" => (IconName::AppWindow, 0xFFEDD5, 0xEA580C),
+        "exe" | "msi" | "app" | "apk" | "dmg" | "deb" | "rpm" | "pkg" | "ipa" | "appx" | "msix" => {
+            (IconName::AppWindow, 0xFFEDD5, 0xEA580C)
+        }
         "pdf" => (IconName::FileText, 0xFEE2E2, 0xDC2626),
         "xls" | "xlsx" | "csv" => (IconName::FileSpreadsheet, 0xD1FAE5, 0x059669),
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" | "bmp" => {
@@ -243,12 +288,14 @@ pub fn file_visual(filename: &str, is_dark: bool) -> (IconName, Hsla, Hsla) {
         "js" | "ts" | "py" | "java" | "cpp" | "rs" | "go" | "json" => {
             (IconName::FileCode, 0xF3E8FF, 0x9333EA)
         }
-        "doc" | "docx" | "txt" | "md" | "ppt" | "pptx" => {
-            (IconName::FileText, 0xE0E7FF, 0x4F46E5)
-        }
+        "doc" | "docx" | "txt" | "md" | "ppt" | "pptx" => (IconName::FileText, 0xE0E7FF, 0x4F46E5),
         _ => (IconName::FileText, 0xF1F5F9, 0x64748B),
     };
     let fg: Hsla = rgb(fg).into();
-    let bg: Hsla = if is_dark { fg.alpha(0.16) } else { rgb(bg).into() };
+    let bg: Hsla = if is_dark {
+        fg.alpha(0.16)
+    } else {
+        rgb(bg).into()
+    };
     (icon, bg, fg)
 }

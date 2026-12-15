@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, App, ClickEvent, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
-    ease_in_out, img, px, relative,
+    ease_in_out, img, px, relative, rgb,
 };
 use purepan_backend::netdisk::StorageQuota;
 
@@ -93,8 +93,22 @@ where
     G: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let p = palette;
-    let nav_hover_bg = p.text.alpha(0.05);
-    let nav_selected_bg = p.primary_soft;
+    let nav_hover_bg = if p.is_dark {
+        rgb(0xFFFFFF).alpha(0.06).into()
+    } else {
+        p.text.alpha(0.05)
+    };
+    let nav_selected_bg: gpui_kit::Hsla = if p.is_dark {
+        rgb(0xFFFFFF).alpha(0.14).into()
+    } else {
+        rgb(0xFFFFFF).alpha(0.62).into()
+    };
+    let nav_selected_border: gpui_kit::Hsla = if p.is_dark {
+        rgb(0xFFFFFF).alpha(0.18).into()
+    } else {
+        rgb(0xFFFFFF).alpha(0.78).into()
+    };
+    let nav_clear_border = gpui_kit::transparent_black();
 
     let nav_item = |nav: Nav| {
         let selected = nav == current;
@@ -112,6 +126,12 @@ where
             .px(space::MD)
             .gap(space::MD)
             .rounded(radius::MD)
+            .border_1()
+            .border_color(if selected {
+                nav_selected_border
+            } else {
+                nav_clear_border
+            })
             .cursor_pointer()
             .text_size(font::MD)
             .text_color(foreground)
@@ -266,12 +286,17 @@ fn render_storage(storage: StorageStatus, p: &Palette) -> impl IntoElement {
             .into_any_element(),
     };
 
+    let glass_border: gpui_kit::Hsla = if p.is_dark {
+        rgb(0xFFFFFF).alpha(0.16).into()
+    } else {
+        rgb(0xFFFFFF).alpha(0.80).into()
+    };
     v_flex()
         .p(space::MD)
         .rounded(radius::LG)
-        .bg(p.card)
+        .bg(p.card.alpha(if p.is_dark { 0.60 } else { 0.66 }))
         .border_1()
-        .border_color(p.border)
+        .border_color(glass_border)
         .text_size(font::XS)
         .child(content)
 }

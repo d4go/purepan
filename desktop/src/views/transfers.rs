@@ -1,6 +1,7 @@
 //! 转存管理页:总览头部 + 三段式任务卡片(分享文件图标、进度、元信息、操作),
 //! 新建转存 / 分享直下,取消/删除。数据来自 TaskCache(WS 驱动)。
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -8,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
@@ -20,10 +21,11 @@ use crate::api::{self};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::dialogs::transfer_dialog::TransferDialog;
 use crate::components::task_ui::{
-    circle_button, empty_state, progress_bar, sep_dot, soft_pill, status_tag, task_card,
+    circle_button_loading, empty_state, progress_bar, sep_dot, soft_pill, status_tag, task_card,
 };
 use crate::components::toast;
-use crate::design::{self, Palette, font, icon, radius, space};
+use crate::design::{self, Palette, font, space};
+use crate::file_icons;
 use crate::state::task_cache::{v_bool, v_str, v_u64};
 use crate::state::{Backend, TaskCache};
 
@@ -35,8 +37,51 @@ fn is_active(status: &str) -> bool {
     matches!(status, "pending" | "queued" | "checking_share" | "transferring" | "downloading" | "cleaning")
 }
 
+fn transfer_files(t: &Value) -> Option<&Vec<Value>> {
+    ["selected_files", "file_list"]
+        .iter()
+        .find_map(|key| {
+            t.get(*key)
+                .and_then(Value::as_array)
+                .filter(|files| !files.is_empty())
+        })
+}
+
+fn transfer_is_folder(t: &Value) -> bool {
+    let Some(files) = transfer_files(t) else { return false };
+    if files.len() == 1 {
+        return files[0]
+            .get("is_dir")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    }
+    files.iter().all(|f| {
+        f.get("is_dir")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    })
+}
+
+fn transfer_title(t: &Value) -> String {
+    let name = v_str(t, "file_name");
+    if !name.is_empty() {
+        return name;
+    }
+    if let Some(files) = transfer_files(t)
+        && let Some(name) = files
+            .first()
+            .and_then(|f| f.get("name"))
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+    {
+        return name.to_string();
+    }
+    v_str(t, "share_url")
+}
+
 pub struct TransfersView {
     window_handle: AnyWindowHandle,
+    busy_rows: HashSet<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -46,7 +91,7 @@ impl TransfersView {
             if matches!(ev, UiEvent::WsMessage(_) | UiEvent::AccountChanged { .. }) { cx.notify(); }
         })];
         cx.global::<Backend>().ws.request_snapshot();
-        Self { window_handle: window.window_handle(), _subscriptions: subs }
+        Self { window_handle: window.window_handle(), busy_rows: HashSet::new(), _subscriptions: subs }
     }
 
     fn toast(&self, cx: &mut Context<Self>, kind: ToastKind, msg: impl Into<String>) {
@@ -66,6 +111,11 @@ impl TransfersView {
     }
 
     fn cancel(&mut self, id: &str, cx: &mut Context<Self>) {
+        let key = format!("cancel:{id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let id = id.to_string();
@@ -73,15 +123,21 @@ impl TransfersView {
             let (a, i) = (api.clone(), id.clone());
             let r = api::call_api(&rt, move || async move { a.cancel_transfer(&i).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
                 if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else {
                     cx.global::<Backend>().ws.request_snapshot();
-                    cx.notify();
                 }
+                cx.notify();
             });
         }).detach();
     }
 
     fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        let key = format!("del:{id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let id = id.to_string();
@@ -90,14 +146,15 @@ impl TransfersView {
             let r = api::call_api(&rt, move || async move { a.delete_transfer(&i).await }).await;
             let id = id.clone();
             let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
                 match r {
                     Ok(_) => {
                         cx.update_global::<TaskCache, _>(|c, _| { c.transfers.remove(&id); });
                         cx.global::<Backend>().ws.request_snapshot();
-                        cx.notify();
                     }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
@@ -105,10 +162,8 @@ impl TransfersView {
     fn render_row(&self, t: &Value, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let id = v_str(t, "id");
         let status = v_str(t, "status");
-        let title_text = {
-            let name = v_str(t, "file_name");
-            if name.is_empty() { v_str(t, "share_url") } else { name }
-        };
+        let title_text = transfer_title(t);
+        let is_folder = transfer_is_folder(t);
         let total = v_u64(t, "total_count");
         let done = v_u64(t, "transferred_count");
         let pct = if total > 0 { (done as f64 / total as f64) as f32 } else { 0.0 };
@@ -117,17 +172,7 @@ impl TransfersView {
         let terminal = is_terminal(&status);
 
         // 左:分享文件类型图标
-        let (icon, bg, fg) = design::file_visual(&title_text, p.is_dark);
-        let tile = div()
-            .size(px(44.))
-            .rounded(radius::LG)
-            .bg(bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .child(Icon::new(icon).size(icon::MD).text_color(fg))
-            .into_any_element();
+        let tile = file_icons::render_icon(&title_text, is_folder, 40.);
 
         // 中:标题 / 标签 / 进度 / 元信息
         let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
@@ -180,14 +225,16 @@ impl TransfersView {
         // 右:取消 / 删除
         let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
+        let busy_cancel = self.busy_rows.contains(&format!("cancel:{id}"));
+        let busy_del = self.busy_rows.contains(&format!("del:{id}"));
         if !terminal {
             let id_cancel = id.clone();
-            actions = actions.child(circle_button(p, call("tf-cancel"), IconName::CircleStop, move |this, _, cx| {
+            actions = actions.child(circle_button_loading(p, call("tf-cancel"), IconName::CircleStop, busy_cancel, move |this, _, cx| {
                 this.cancel(&id_cancel, cx)
             }, cx));
         }
         let id_del = id.clone();
-        actions = actions.child(circle_button(p, call("tf-del"), IconName::Trash, move |this, _, cx| {
+        actions = actions.child(circle_button_loading(p, call("tf-del"), IconName::Trash, busy_del, move |this, _, cx| {
             this.delete(&id_del, cx)
         }, cx));
 

@@ -4062,9 +4062,9 @@ impl NetdiskClient {
     /// * `paths` - 要删除的文件/文件夹路径列表
     ///
     /// # API
-    /// POST https://pan.baidu.com/api/filemanager?opera=delete&async=2&onnest=fail&bdstoken=xxx&newVerify=1&clienttype=0&app_id=250528&web=1
+    /// POST https://pan.baidu.com/rest/2.0/xpan/file?method=filemanager&opera=delete&bdstoken=xxx&web=1&clienttype=0&app_id=250528
     /// Content-Type: application/x-www-form-urlencoded
-    /// Body: filelist=["path1","path2"]
+    /// Body: async=2&filelist=["path1","path2"]
     ///
     /// # 返回
     /// DeleteFilesResponse（可能部分成功）
@@ -4104,9 +4104,9 @@ impl NetdiskClient {
 
         debug!("删除文件 filelist: {}", filelist_json);
 
-        // 使用 Web API 删除文件（与网页端一致）
+        // 使用官方 xpan filemanager 接口（旧 /api/filemanager 会返回 errno=2/-6）
         let url = format!(
-            "https://pan.baidu.com/api/filemanager?opera=delete&async=2&onnest=fail&bdstoken={}&newVerify=1&clienttype=0&app_id={}&web=1",
+            "https://pan.baidu.com/rest/2.0/xpan/file?method=filemanager&opera=delete&bdstoken={}&web=1&clienttype=0&app_id={}",
             urlencoding::encode(&bdstoken),
             BAIDU_APP_ID
         );
@@ -4118,11 +4118,15 @@ impl NetdiskClient {
         let mut headers = HeaderMap::new();
         headers.insert("User-Agent", HeaderValue::from_str(&self.web_user_agent)?);
         headers.insert("Cookie", HeaderValue::from_str(&merged_cookie_str)?);
+        headers.insert(
+            "Referer",
+            HeaderValue::from_static("https://pan.baidu.com/disk/main"),
+        );
 
         let response = pan_client
             .post(&url)
             .headers(headers)
-            .form(&[("filelist", filelist_json.as_str())])
+            .form(&[("async", "2"), ("filelist", filelist_json.as_str())])
             .send()
             .await;
 
@@ -4155,10 +4159,18 @@ impl NetdiskClient {
             Ok(DeleteFilesResponse::success(paths.len()))
         } else {
             // API 返回错误
-            let error_msg = if api_response.errmsg.is_empty() {
-                format!("删除失败: errno={}", api_response.errno)
-            } else {
+            let deleting_root_apps = paths
+                .iter()
+                .any(|p| p.trim_end_matches('/') == "/apps");
+            let error_msg = if !api_response.errmsg.is_empty() {
                 api_response.errmsg.clone()
+            } else if api_response.errno == 2 && deleting_root_apps {
+                "删除失败：/apps（我的应用数据）是百度保留目录，无法通过网盘接口删除，可尝试在手机百度网盘 App 中操作"
+                    .to_string()
+            } else if api_response.errno == 2 {
+                "删除失败：请求参数异常（errno=2），请刷新后重试".to_string()
+            } else {
+                format!("删除失败: errno={}", api_response.errno)
             };
 
             // errno 12: 文件不存在（可能已被删除），视为成功（幂等性）
@@ -4406,13 +4418,13 @@ impl NetdiskClient {
     // 文件管理操作（filemanager: copy / move / rename）
     // =====================================================
 
-    /// 内部辅助：向 `pan.baidu.com/api/filemanager` 发送 POST 请求
+    /// 内部辅助：向 `pan.baidu.com/rest/2.0/xpan/file?method=filemanager` 发送 POST 请求
     ///
     /// 共用 `delete_files` 已建立的请求模式：
     /// - `bdstoken` 锁内 clone 后立即释放
     /// - 通过 `collect_all_baidu_cookies()` 拼装 Cookie
     /// - 独立 `pan_client`（HTTP/2 连接池复用、代理配置）
-    /// - `application/x-www-form-urlencoded` 提交 `filelist`
+    /// - `application/x-www-form-urlencoded` 提交 `async=2` 与 `filelist`
     ///
     /// 返回响应原始 body 文本（已脱敏前的 raw body，由调用方在入日志前再脱敏）。
     async fn filemanager_post(&self, opera: &str, filelist_json: &str) -> Result<String> {
@@ -4425,7 +4437,7 @@ impl NetdiskClient {
         };
 
         let url = format!(
-            "https://pan.baidu.com/api/filemanager?opera={}&async=2&onnest=fail&bdstoken={}&newVerify=1&clienttype=0&app_id={}&web=1",
+            "https://pan.baidu.com/rest/2.0/xpan/file?method=filemanager&opera={}&bdstoken={}&web=1&clienttype=0&app_id={}",
             opera,
             urlencoding::encode(&bdstoken),
             BAIDU_APP_ID
@@ -4447,7 +4459,7 @@ impl NetdiskClient {
         let response = pan_client
             .post(&url)
             .headers(headers)
-            .form(&[("filelist", filelist_json)])
+            .form(&[("async", "2"), ("filelist", filelist_json)])
             .send()
             .await;
 

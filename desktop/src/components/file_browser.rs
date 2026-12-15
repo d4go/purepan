@@ -19,14 +19,14 @@ pub fn header(
     p: &Palette,
 ) -> AnyElement {
     h_flex()
-        .h(px(68.))
-        .px(space::XXL)
-        .gap(space::LG)
+        .h(px(56.))
+        .px(space::XL)
+        .gap(space::MD)
         .items_center()
         .flex_shrink_0()
         .child(
             h_flex()
-                .gap(space::MD)
+                .gap(space::SM)
                 .items_center()
                 .flex_1()
                 .min_w_0()
@@ -36,7 +36,7 @@ pub fn header(
                         div()
                             .flex_shrink_0()
                             .text_size(font::XS)
-                            .text_color(p.muted)
+                            .text_color(p.faint)
                             .child(if is_search {
                                 format!("搜索结果 · {count} 项")
                             } else {
@@ -55,8 +55,8 @@ pub fn scroll(id: &'static str) -> Scrollable<Stateful<Div>> {
         .flex_1()
         .min_h_0()
         .overflow_y_scrollbar()
-        .px(space::XXL)
-        .py(space::XL)
+        .px(space::LG)
+        .py(space::MD)
 }
 
 pub fn list_header(p: &Palette) -> AnyElement {

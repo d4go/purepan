@@ -10,6 +10,7 @@
       "radius": 6,
       "radius.lg": 14,
       "colors": {
+        "scrollbar.background": "#00000000",
         "background": "#FFFFFF",
         "foreground": "#1F2937",
         "border": "#0F172A1A",
@@ -106,6 +107,7 @@
       "radius": 6,
       "radius.lg": 14,
       "colors": {
+        "scrollbar.background": "#00000000",
         "background": "#20232A",
         "foreground": "#E5E7EB",
         "border": "#FFFFFF1A",
