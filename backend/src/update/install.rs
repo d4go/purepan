@@ -101,12 +101,12 @@ fn staging_dir() -> anyhow::Result<PathBuf> {
 
 #[cfg(target_os = "macos")]
 pub fn install_and_restart(pkg: &Path) -> anyhow::Result<InstallOutcome> {
-    let app = current_bundle()?;
-    if app.to_string_lossy().contains("AppTranslocation") {
+    let running = current_bundle()?;
+    let Some(app) = resolve_target_bundle(&running) else {
         return Ok(manual(
-            "应用正在从只读的隔离位置运行，请先把它移到「应用程序」再更新",
+            "应用正在从只读的隔离位置运行，请先把它移到「应用程序」后重新打开再更新",
         ));
-    }
+    };
     let Some(parent) = app.parent() else {
         return Ok(manual("无法定位应用所在目录"));
     };
@@ -152,6 +152,57 @@ fn current_bundle() -> anyhow::Result<PathBuf> {
         .find(|p| p.extension().is_some_and(|e| e == "app"))
         .map(Path::to_path_buf)
         .ok_or_else(|| anyhow::anyhow!("当前不是从 .app 包运行，无法自动替换"))
+}
+
+#[cfg(target_os = "macos")]
+fn is_translocated(path: &Path) -> bool {
+    path.to_string_lossy().contains("AppTranslocation")
+}
+
+/// 从 AppTranslocation 隔离路径运行时，cur_exe 指向只读临时副本；
+/// 通过 LaunchServices 和常见安装位置定位磁盘上真正的 .app 再执行替换。
+#[cfg(target_os = "macos")]
+fn resolve_target_bundle(running: &Path) -> Option<PathBuf> {
+    if !is_translocated(running) {
+        return Some(running.to_path_buf());
+    }
+    if let Some(path) = registered_app_bundle() {
+        if path.is_dir() && path != running && !is_translocated(&path) {
+            return Some(path);
+        }
+    }
+    let name = running.file_name()?;
+    let mut candidates = vec![Path::new("/Applications").join(name)];
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join("Applications").join(name));
+    }
+    candidates
+        .into_iter()
+        .find(|path| path.is_dir() && path != running && !is_translocated(path))
+}
+
+#[cfg(target_os = "macos")]
+fn registered_app_bundle() -> Option<PathBuf> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSBundle;
+
+    let bundle_id = NSBundle::mainBundle().bundleIdentifier()?;
+    let url = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&bundle_id)?;
+    let path = url.path()?;
+    Some(PathBuf::from(path.to_string()))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_install_tests {
+    use super::*;
+
+    #[test]
+    fn detects_translocation_paths() {
+        assert!(is_translocated(Path::new(
+            "/private/var/folders/x/T/AppTranslocation/UUID/d/PurePan.app"
+        )));
+        assert!(!is_translocated(Path::new("/Applications/PurePan.app")));
+    }
 }
 
 // ───────────────────────── Linux ─────────────────────────

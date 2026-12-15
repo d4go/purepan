@@ -101,6 +101,11 @@ dunce = "1.0"
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 libc = "0.2"
 
+# macOS 自动更新：从隔离路径运行时定位真实安装的 .app
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSString"] }
+
 [dev-dependencies]
 # 测试工具
 tempfile = "3.8"

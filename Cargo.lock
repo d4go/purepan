@@ -6227,6 +6227,8 @@ dependencies = [
  "libc",
  "md5",
  "notify 6.1.1",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "parking_lot 0.12.5",
  "proptest",
  "qrcode",
