@@ -38,12 +38,14 @@ jobs:
             arch: arm64
             rust-target: aarch64-unknown-linux-gnu
           - name: macOS Apple Silicon
-            runner: macos-latest
+            # Apple Silicon hosted runners could not start the previous builds.
+            # Xcode on the Intel runner cross-compiles the arm64 target below.
+            runner: macos-15-intel
             platform: macos
             arch: arm64
             rust-target: aarch64-apple-darwin
           - name: macOS Intel
-            runner: macos-latest
+            runner: macos-15-intel
             platform: macos
             arch: x64
             rust-target: x86_64-apple-darwin
@@ -56,6 +58,10 @@ jobs:
         shell: bash
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -n1)
+          if [[ -z "$VERSION" || ( "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$VERSION" ) ]]; then
+            echo "::error::Release tag ${GITHUB_REF_NAME} does not match app version ${VERSION}"
+            exit 1
+          fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Install Linux system dependencies (GPUI)

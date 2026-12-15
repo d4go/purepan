@@ -55,9 +55,13 @@ pub struct AppController {
     storage: StorageStatus,
     storage_task: Option<Task<()>>,
     update_checked: bool,
+    show_minimized_progress: bool,
+    background_hidden: bool,
+    task_progress_wake: async_channel::Sender<shell::task_progress::ProgressWake>,
     _storage_account_subscription: Subscription,
     _pump: Task<()>,
     _clipboard: Task<()>,
+    _task_progress: Task<()>,
 }
 
 impl AppController {
@@ -101,13 +105,15 @@ impl AppController {
                     let Some(handle) = this.window else {
                         return false;
                     };
-                    let active = handle.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false);
-                    if !active {
-                        // 窗口不活跃时不消费:切回应用后会再次检测并提示
-                        return false;
-                    }
-                    let (url, pwd) = (url.clone(), pwd.clone());
-                    let _ = handle.update(cx, |_, window, cx| {
+                    handle.update(cx, |_, window, cx| {
+                        if !window.is_window_active() {
+                            // 切回应用后再提示。
+                            return false;
+                        }
+                        if window.has_active_dialog(cx) {
+                            // 分享文案可直接粘贴到已有的对话框。
+                            return true;
+                        }
                         let on_success: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(|_w, cx| {
                             cx.global::<Backend>().ws.request_snapshot();
                         });
@@ -116,8 +122,8 @@ impl AppController {
                         window.open_dialog(cx, move |d, _, _| {
                             d.title("转存分享链接").width(px(600.)).child(dlg.clone())
                         });
-                    });
-                    true
+                        true
+                    }).unwrap_or(false)
                 }).unwrap_or(false);
                 if opened {
                     last = Some(text);
@@ -125,6 +131,7 @@ impl AppController {
             }
         });
         let storage_account_subscription = cx.observe_global::<AuthStore>(Self::sync_storage_account);
+        let (task_progress_wake, task_progress_rx) = async_channel::bounded(64);
 
         Self {
             screen: Screen::Boot,
@@ -143,19 +150,100 @@ impl AppController {
             storage: StorageStatus::Unavailable,
             storage_task: None,
             update_checked: false,
+            show_minimized_progress: false,
+            background_hidden: false,
+            task_progress_wake: task_progress_wake.clone(),
             _storage_account_subscription: storage_account_subscription,
             _pump: pump,
             _clipboard: clipboard,
+            _task_progress: shell::task_progress::watch(cx, task_progress_rx),
         }
     }
 
-    /// 从托盘/程序坞激活:有窗口则聚焦,窗口已关闭则按当前屏幕重建。
+    pub fn task_progress_wake(&self) -> async_channel::Sender<shell::task_progress::ProgressWake> {
+        self.task_progress_wake.clone()
+    }
+
+    pub fn set_minimized_progress(&mut self, enabled: bool) {
+        self.show_minimized_progress = enabled;
+        let _ = self.task_progress_wake.try_send(shell::task_progress::ProgressWake::Sync);
+    }
+
+    pub fn minimized_progress_target(&self) -> Option<AnyWindowHandle> {
+        if self.show_minimized_progress && self.screen == Screen::Main {
+            self.window
+        } else {
+            None
+        }
+    }
+
+    pub fn is_background_hidden(&self) -> bool {
+        self.background_hidden
+    }
+
+    /// 统一窗口关闭入口(系统关闭事件、Linux 标题栏关闭按钮)。
+    /// minimize_to_tray(设置里的「后台运行」):延迟到关闭事件结束后隐藏主窗口,
+    /// 从任务栏移除但保留托盘图标;有任务且开启悬浮条时用主窗口当前位置做收起动画。
+    /// close:无任务直接退出,有任务先弹确认框。恒返回 false(不让系统直接销毁窗口)。
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if shell::window::read_close_behavior() == "minimize_to_tray" {
+            let bounds = window.bounds();
+            if self.show_minimized_progress
+                && self.screen == Screen::Main
+                && shell::task_progress::has_tasks(cx.global::<crate::state::TaskCache>())
+            {
+                let _ = self
+                    .task_progress_wake
+                    .try_send(shell::task_progress::ProgressWake::Minimize(bounds));
+            }
+            self.background_hidden = true;
+            let handle = window.window_handle();
+            let wake = self.task_progress_wake.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(1)).await;
+                let hidden = cx.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| shell::native_window::hide(window))
+                        .unwrap_or(false)
+                });
+                if !hidden {
+                    // 原生隐藏不可用(如 Wayland):退回最小化到任务栏
+                    let _ = this.update(cx, |controller, cx| {
+                        controller.background_hidden = false;
+                        let _ = handle.update(cx, |_, window, _| window.minimize_window());
+                        cx.notify();
+                    });
+                }
+                let _ = wake.try_send(shell::task_progress::ProgressWake::Sync);
+            })
+            .detach();
+        } else {
+            shell::window::quit_with_confirm(window, cx);
+        }
+        false
+    }
+
+    /// 从托盘/程序坞激活:有窗口则显示并聚焦(含隐藏/最小化还原),窗口已关闭则按当前屏幕重建。
     pub fn restore_window(&mut self, cx: &mut Context<Self>) {
+        let was_hidden = std::mem::take(&mut self.background_hidden);
         if let Some(handle) = self.window {
             let activated = handle
-                .update(cx, |_, window, _| window.activate_window())
+                .update(cx, |_, window, cx| shell::window::restore_main(window, cx))
                 .is_ok();
             if activated {
+                let _ = self
+                    .task_progress_wake
+                    .try_send(shell::task_progress::ProgressWake::Sync);
+                if was_hidden {
+                    // Windows 的 ShowWindow 为异步投递,窗口真正显示后再补一次前台激活。
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(Duration::from_millis(30)).await;
+                        cx.update(|cx| {
+                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                        });
+                    })
+                    .detach();
+                }
                 return;
             }
         }
@@ -167,6 +255,9 @@ impl AppController {
         let controller = cx.entity();
         let (handle, _) = open_app_window(cx, screen, controller);
         self.window = Some(handle);
+        let _ = self
+            .task_progress_wake
+            .try_send(shell::task_progress::ProgressWake::Sync);
         cx.notify();
     }
 
@@ -231,7 +322,7 @@ impl AppController {
         let mut status = self.status.clone();
         let api = self.api.clone();
 
-        let (ready, accounts, user, theme_setting) = self.rt.block_on(async move {
+        let (ready, accounts, user, ui_config) = self.rt.block_on(async move {
             let ready = tokio::time::timeout(Duration::from_secs(5), wait_ready(&mut status))
                 .await
                 .unwrap_or(false);
@@ -244,12 +335,13 @@ impl AppController {
             } else {
                 None
             };
-            let theme_setting = api.get_config().await.ok().map(|c| c.ui.theme);
-            (true, accounts, user, theme_setting)
+            let ui_config = api.get_config().await.ok().map(|c| c.ui);
+            (true, accounts, user, ui_config)
         });
 
-        if let Some(setting) = theme_setting {
-            crate::theme::apply_setting(setting, cx);
+        if let Some(config) = ui_config {
+            crate::theme::apply_setting(config.theme, cx);
+            self.set_minimized_progress(config.show_minimized_progress);
         }
 
         cx.update_global::<BackendHealth, _>(|h, _| h.connected = ready);
@@ -319,19 +411,20 @@ impl AppController {
                 None
             };
 
-            // 3. 主题配置(探测阶段后端未就绪时,这里兜底校准一次)
-            let theme_setting = api::call_api(&rt, {
+            // 3. 界面配置(探测阶段后端未就绪时,这里兜底校准一次)
+            let ui_config = api::call_api(&rt, {
                 let api = api.clone();
                 move || async move { api.get_config().await }
             })
             .await
             .ok()
-            .map(|c| c.ui.theme);
+            .map(|c| c.ui);
 
             let plan = this.update(cx, |this, cx| {
                 cx.update_global::<BackendHealth, _>(|h, _| h.connected = true);
-                if let Some(setting) = theme_setting {
-                    crate::theme::apply_setting(setting, cx);
+                if let Some(config) = ui_config {
+                    crate::theme::apply_setting(config.theme, cx);
+                    this.set_minimized_progress(config.show_minimized_progress);
                 }
                 match accounts {
                     Ok(resp) => cx.update_global::<AuthStore, _>(|s, _| {
@@ -454,6 +547,10 @@ impl AppController {
             UiEvent::Toast { kind, message } => self.toast(cx, kind, message),
             UiEvent::ActivateWindow => self.restore_window(cx),
             UiEvent::Quit => {
+                self.background_hidden = false;
+                let _ = self
+                    .task_progress_wake
+                    .try_send(shell::task_progress::ProgressWake::Sync);
                 if let Some(handle) = self.window {
                     let _ = handle.update(cx, |_, window, cx| {
                         shell::window::quit_with_confirm(window, cx)
@@ -581,6 +678,11 @@ impl AppShell {
         let appearance_sub = window.observe_window_appearance(|window, cx| {
             crate::theme::sync_if_system(window, cx);
         });
+        // 最小化/还原时立即唤醒任务进度悬浮条监听任务,避免轮询延迟。
+        let wake = controller.read(cx).task_progress_wake();
+        let visibility_sub = window.observe_window_visibility(move |_, _, _| {
+            let _ = wake.try_send(shell::task_progress::ProgressWake::Sync);
+        });
         let hub = controller.read(cx).hub.clone();
         let nav_sub = cx.subscribe(&hub, {
             let controller = controller.clone();
@@ -595,7 +697,7 @@ impl AppShell {
             controller,
             views: HashMap::new(),
             login: None,
-            _subscriptions: vec![observe, nav_sub, appearance_sub],
+            _subscriptions: vec![observe, nav_sub, appearance_sub, visibility_sub],
         }
     }
 
@@ -704,7 +806,7 @@ impl Render for AppShell {
         match screen {
             Screen::Boot => {
                 root = root
-                    .child(app_title_bar::render(frame_bg))
+                    .child(render_title_bar(self.controller.clone(), frame_bg))
                     .child(
                         div()
                             .flex_1()
@@ -726,7 +828,7 @@ impl Render for AppShell {
                     }));
                 }
                 root = root
-                    .child(app_title_bar::render(frame_bg))
+                    .child(render_title_bar(self.controller.clone(), frame_bg))
                     .child(self.login.clone().unwrap());
             }
             Screen::Main => {
@@ -747,7 +849,10 @@ impl Render for AppShell {
                     .left_0()
                     .right_0()
                     .h(px(28.))
-                    .child(app_title_bar::render(gpui_kit::transparent_black()));
+                    .child(render_title_bar(
+                        controller.clone(),
+                        gpui_kit::transparent_black(),
+                    ));
                 let main_body = div()
                     .flex_1()
                     .min_h_0()
@@ -872,8 +977,20 @@ fn open_app_window(
         },
     };
     gpui_kit::open_window(options, cx, |window, cx| {
-        window.on_window_should_close(cx, |window, cx| shell::window::should_close(window, cx));
+        let close_controller = controller.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            close_controller.update(cx, |controller, cx| controller.request_close(window, cx))
+        });
         cx.new(|cx| AppShell::new(controller.clone(), window, cx))
     })
     .expect("无法打开窗口")
+}
+
+fn render_title_bar(
+    controller: Entity<AppController>,
+    bg: gpui_kit::Hsla,
+) -> impl IntoElement {
+    app_title_bar::render(bg, move |_, window, cx| {
+        let _ = controller.update(cx, |controller, cx| controller.request_close(window, cx));
+    })
 }
