@@ -692,7 +692,7 @@ struct ProgressView {
 
 impl ProgressView {
     fn start_morph(&mut self, cx: &mut Context<Self>) {
-        let Some(native) = self.native else {
+        let Some(native) = self.native.clone() else {
             return;
         };
         let (Some(from), Some(start_bounds)) = (self.native_start, self.start_bounds) else {
