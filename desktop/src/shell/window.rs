@@ -10,8 +10,19 @@ use serde_json::Value;
 use crate::components::task_ui;
 use crate::state::TaskCache;
 
+/// 恢复主窗口并从最小化状态还原(macOS 需显式 deminiaturize)。
+pub fn restore_main(window: &mut Window, cx: &mut App) {
+    crate::shell::native_window::show(window);
+    crate::shell::native_window::deminiaturize(window);
+    #[cfg(target_os = "macos")]
+    cx.activate(true);
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+    window.activate_window();
+}
+
 /// 读取 `config/app.toml` 的 `[ui] close_behavior`(每次关闭都重读,设置改动即时生效)。
-/// 移植自 src-tauri/src/main.rs 的 read_close_behavior。
+/// `"minimize_to_tray"` 对应设置里的「后台运行」:关闭后隐藏到托盘而非最小化。
 pub fn read_close_behavior() -> String {
     if let Ok(content) = std::fs::read_to_string("config/app.toml") {
         if let Ok(value) = content.parse::<toml::Value>() {
@@ -27,29 +38,8 @@ pub fn read_close_behavior() -> String {
     "close".to_string()
 }
 
-/// 统一的关闭入口:TitleBar 关闭按钮(Linux)与系统关闭事件都走这里。
-/// minimize_to_tray 时最小化代替关闭;选择退出时必须结束进程,
-/// 否则 macOS 关闭窗口后会驻留 Dock 且无法再打开界面。
-pub fn request_close(window: &mut Window, cx: &mut App) {
-    if read_close_behavior() == "minimize_to_tray" {
-        window.minimize_window();
-    } else {
-        quit_with_confirm(window, cx);
-    }
-}
-
-/// 系统关闭请求(Windows 标题栏/Alt+F4、macOS 红绿灯)的守卫。
-/// 恒返回 false:退出统一由 quit_with_confirm 接管(无任务直接退,有任务先弹确认)。
-pub fn should_close(window: &mut Window, cx: &mut App) -> bool {
-    if read_close_behavior() == "minimize_to_tray" {
-        window.minimize_window();
-    } else {
-        quit_with_confirm(window, cx);
-    }
-    false
-}
-
-/// 有活跃任务时先弹确认框,否则直接退出。托盘"退出"等显式退出入口同样走这里。
+/// 统一的退出入口:选择退出时结束进程;有活跃任务先弹确认框。
+/// 托盘"退出"、任务栏关闭等显式退出入口都走这里。
 pub fn quit_with_confirm(window: &mut Window, cx: &mut App) {
     let (downloads, uploads, transfers, folders) = active_task_counts(cx);
     let total = downloads + uploads + transfers + folders;
@@ -71,7 +61,7 @@ pub fn quit_with_confirm(window: &mut Window, cx: &mut App) {
     .map(|(n, name)| format!("{name} {n}"))
     .collect::<Vec<_>>()
     .join(" · ");
-    window.activate_window();
+    restore_main(window, cx);
     window.open_dialog(cx, move |dialog: Dialog, _, _| {
         dialog
             .title("确认退出")

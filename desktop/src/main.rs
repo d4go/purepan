@@ -36,6 +36,10 @@ fn main() {
     #[cfg(target_os = "linux")]
     shell::tray::spawn(ui_tx.clone());
 
+    // 系统托盘(Windows):退出入口,避免关闭到托盘/最小化后无法完全退出
+    #[cfg(target_os = "windows")]
+    shell::tray_windows::spawn(ui_tx.clone());
+
     let backend = backend_embed::spawn(ui_tx);
 
     // macOS 点击程序坞图标会触发 reopen:窗口被关闭后按当前屏幕重建,

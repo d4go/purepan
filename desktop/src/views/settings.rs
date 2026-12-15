@@ -49,7 +49,7 @@ pub struct SettingsView {
     ul_retries: Entity<InputState>,
     ask_each_time: bool,
     skip_hidden: bool,
-    close_behavior: usize, // 0=close,1=minimize_to_tray
+    close_behavior: usize, // 0=close,1=minimize_to_tray（后台运行）
     theme: usize,          // 0=light,1=dark,2=system
     show_minimized_progress: bool,
     check_update_on_startup: bool,
@@ -853,7 +853,7 @@ impl Render for SettingsView {
                             }),
                         ))
                         .child(seg_item(
-                            "最小化到托盘",
+                            "后台运行",
                             self.close_behavior == 1,
                             &p,
                             cx.listener(|this, _, _, cx| {
@@ -867,7 +867,7 @@ impl Render for SettingsView {
         );
         let progress_supported = crate::shell::task_progress::is_supported(window);
         let progress_switch = Switch::new("set-minimized-progress")
-            .accessibility_label("最小化时显示任务进度")
+            .accessibility_label("后台运行时显示任务进度")
             .checked(self.show_minimized_progress)
             .disabled(self.saving || self.config.is_null() || !progress_supported)
             .on_change(cx.listener(|this, checked, _, cx| {
@@ -879,7 +879,7 @@ impl Render for SettingsView {
             h_flex()
                 .gap(space::MD)
                 .items_center()
-                .child(row_label("最小化时显示任务进度", &p).w(px(156.)))
+                .child(row_label("后台运行时显示任务进度", &p).w(px(176.)))
                 .child(if progress_supported {
                     progress_switch
                 } else {
