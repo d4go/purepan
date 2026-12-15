@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -121,10 +121,10 @@ impl ShareSyncView {
             let v_ok = view.clone();
             d.title("新建分享订阅").width(px(520.))
                 .child(v_flex().w_full().gap_3()
-                    .child(design::form_row(Some("名称"), Input::new(&name).large().w_full(), &p))
-                    .child(design::form_row(Some("分享链接"), Input::new(&url).large().w_full(), &p))
-                    .child(design::form_row(Some("提取码"), Input::new(&pwd).large().w_full(), &p))
-                    .child(design::form_row(Some("网盘目录"), Input::new(&path).large().w_full(), &p)))
+                    .child(design::form_row(Some("名称"), p.input(&name).large().w_full(), &p))
+                    .child(design::form_row(Some("分享链接"), p.input(&url).large().w_full(), &p))
+                    .child(design::form_row(Some("提取码"), p.input(&pwd).large().w_full(), &p))
+                    .child(design::form_row(Some("网盘目录"), p.input(&path).large().w_full(), &p)))
                 .footer(h_flex().gap_2().justify_end()
                     .child(Button::new("ss-cancel").label("取消").disabled(busy).on_click(|_, w, cx| w.close_dialog(cx)))
                     .child(Button::new("ss-create").primary().label("创建").loading(busy).disabled(busy).on_click(move |_, window, cx| { v3.update(cx, |this, cx| this.create(window, cx)); })))

@@ -302,8 +302,8 @@ pub fn file_type(filename: &str) -> &'static str {
         | "heif" | "psd" | "ai" | "raw" | "cr2" | "nef" => "图片",
         "mp4" | "avi" | "mov" | "mkv" | "flv" | "wmv" | "webm" | "m4v" | "ts" | "mpg"
         | "mpeg" | "rm" | "rmvb" | "3gp" | "f4v" | "vob" => "视频",
-        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "wma" | "ape" | "aiff" | "mid"
-        | "midi" | "m3u" | "m3u8" => "音频",
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "m4b" | "m4r" | "ogg" | "oga" | "opus"
+        | "mka" | "wma" | "ape" | "aiff" | "mid" | "midi" | "m3u" | "m3u8" => "音频",
         "pdf" => "PDF",
         "doc" | "docx" | "odt" | "pages" | "epub" | "mobi" | "azw3" => "文档",
         "txt" | "md" | "markdown" | "rtf" | "log" => "文本",
@@ -325,10 +325,83 @@ pub fn file_type(filename: &str) -> &'static str {
 
 /// 文件显示名:加密文件/文件夹显示原始名(移植 getDisplayName)。
 pub fn display_name(file: &crate::api::file::FileItemWithEncryption) -> String {
-    if (file.is_encrypted || file.is_encrypted_folder) {
-        if let Some(name) = &file.original_name {
-            return name.clone();
-        }
+    if (file.is_encrypted || file.is_encrypted_folder)
+        && let Some(name) = &file.original_name
+    {
+        return name.clone();
     }
     file.file.server_filename.clone()
+}
+
+/// 支持在应用内直接查看的文本类小文件扩展名。
+pub fn is_text_previewable(filename: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    matches!(
+        ext,
+        "txt" | "md" | "markdown" | "json" | "jsonc" | "json5" | "yaml" | "yml" | "toml"
+            | "xml" | "csv" | "tsv" | "log" | "ini" | "conf" | "cfg" | "properties" | "env"
+            | "gitignore" | "dockerignore" | "editorconfig" | "srt" | "vtt" | "ass" | "ssa"
+            | "lrc" | "nfo" | "rst" | "tex" | "sql" | "html" | "htm" | "css" | "scss" | "less"
+            | "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "rs" | "py" | "pyi" | "java"
+            | "kt" | "kts" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "cs" | "go"
+            | "rb" | "php" | "swift" | "m" | "mm" | "sh" | "bash" | "zsh" | "bat" | "cmd"
+            | "ps1" | "lua" | "pl" | "r" | "dart" | "vue" | "svelte" | "gradle" | "diff"
+            | "patch"
+    ) || matches!(
+        lower.as_str(),
+        "dockerfile" | "makefile" | ".gitignore" | ".dockerignore" | ".editorconfig"
+    )
+}
+
+/// 文本查看器的语法高亮语言名(None 表示纯文本)。
+pub fn text_highlight_language(filename: &str) -> Option<&'static str> {
+    let lower = filename.to_ascii_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    match ext {
+        "json" | "jsonc" | "json5" => Some("json"),
+        "md" | "markdown" => Some("markdown"),
+        "yaml" | "yml" => Some("yaml"),
+        "toml" => Some("toml"),
+        "xml" => Some("xml"),
+        "html" | "htm" => Some("html"),
+        "css" | "scss" | "less" => Some("css"),
+        "js" | "mjs" | "cjs" | "jsx" => Some("javascript"),
+        "ts" | "tsx" => Some("typescript"),
+        "rs" => Some("rust"),
+        "py" | "pyi" => Some("python"),
+        "java" => Some("java"),
+        "kt" | "kts" => Some("kotlin"),
+        "c" | "h" => Some("c"),
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" => Some("cpp"),
+        "cs" => Some("csharp"),
+        "go" => Some("go"),
+        "rb" => Some("ruby"),
+        "php" => Some("php"),
+        "swift" => Some("swift"),
+        "sh" | "bash" | "zsh" => Some("bash"),
+        "bat" | "cmd" => Some("batch"),
+        "sql" => Some("sql"),
+        "ini" | "conf" | "cfg" | "properties" | "editorconfig" => Some("ini"),
+        "diff" | "patch" => Some("diff"),
+        "lua" => Some("lua"),
+        "dart" => Some("dart"),
+        "vue" | "svelte" => Some("html"),
+        _ => None,
+    }
+}
+
+/// 支持在线流式播放的容器扩展名(当前解码链路支持 MP4/MOV/MKV 内的 H.264)。
+pub fn is_video_streamable(filename: &str) -> bool {
+    let ext = filename.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "mkv")
+}
+
+/// 支持在线流式播放的音频扩展名(音乐/音频文件)。
+pub fn is_audio_streamable(filename: &str) -> bool {
+    let ext = filename.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "mp3" | "flac" | "wav" | "aac" | "m4a" | "m4b" | "m4r" | "ogg" | "oga" | "opus" | "mka"
+    )
 }

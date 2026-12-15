@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
@@ -123,8 +123,8 @@ impl CloudDlView {
             let v_add = view.clone();
             d.title("新建离线下载").width(px(500.))
                 .child(v_flex().w_full().gap_3()
-                    .child(design::form_row(Some("链接"), Input::new(&url).large().w_full(), &p))
-                    .child(design::form_row(Some("保存路径"), Input::new(&save).large().w_full(), &p))
+                    .child(design::form_row(Some("链接"), p.input(&url).large().w_full(), &p))
+                    .child(design::form_row(Some("保存路径"), p.input(&save).large().w_full(), &p))
                     .child(design::form_row(
                         None,
                         Switch::new("cd-auto").label("完成后自动下载到本地").checked(auto_dl)

@@ -13,8 +13,11 @@ pub mod server;
 // 签名算法模块
 pub mod sign;
 
-// 网盘API模块
+// 🔥 网盘API模块
 pub mod netdisk;
+
+// 🔥 媒体在线预览(文本直读 / 视频流 Range / 字幕发现)
+pub mod media;
 
 // 下载引擎模块
 pub mod downloader;

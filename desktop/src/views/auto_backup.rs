@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
@@ -138,9 +138,9 @@ impl AutoBackupView {
             let v7 = view.clone();
             d.title("新建备份配置").width(px(520.))
                 .child(v_flex().w_full().gap_3()
-                    .child(design::form_row(Some("名称"), Input::new(&name).large().w_full(), &p))
-                    .child(design::form_row(Some("本地目录"), Input::new(&local).large().w_full(), &p))
-                    .child(design::form_row(Some("网盘目录"), Input::new(&remote).large().w_full(), &p))
+                    .child(design::form_row(Some("名称"), p.input(&name).large().w_full(), &p))
+                    .child(design::form_row(Some("本地目录"), p.input(&local).large().w_full(), &p))
+                    .child(design::form_row(Some("网盘目录"), p.input(&remote).large().w_full(), &p))
                     .child(design::form_row(
                         Some("方向"),
                         RadioGroup::new("ab-dir").children(DIR_LABELS).selected_index(Some(dir))

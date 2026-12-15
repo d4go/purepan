@@ -402,7 +402,7 @@ impl AppController {
         });
 
         if let Some(config) = ui_config {
-            crate::theme::apply_setting(config.theme, cx);
+            crate::theme::apply_setting(&config, cx);
             self.set_minimized_progress(config.show_minimized_progress);
         }
 
@@ -485,7 +485,7 @@ impl AppController {
             let plan = this.update(cx, |this, cx| {
                 cx.update_global::<BackendHealth, _>(|h, _| h.connected = true);
                 if let Some(config) = ui_config {
-                    crate::theme::apply_setting(config.theme, cx);
+                    crate::theme::apply_setting(&config, cx);
                     this.set_minimized_progress(config.show_minimized_progress);
                 }
                 match accounts {
@@ -941,18 +941,24 @@ impl Render for AppShell {
                 // macOS 没有自绘窗口按钮,浮层压在内容之下,让页面顶部的按钮照常可点;
                 // Windows/Linux 的最小化/最大化/关闭在右上角,且该区域已由系统按标题栏
                 // 命中测试接管,所以浮层必须画在内容之上,保证按钮不被页面盖住。
+                // 页面根节点保持透明，避免矩形背景覆盖外层圆角。
+                let panel_bg = if nav == Nav::Settings && !palette.is_dark {
+                    gpui_kit::rgb(0xF5F7FC).into()
+                } else {
+                    palette.canvas
+                };
                 let content = v_flex()
                     .id("content-panel")
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    // 左右留缝、上下更窄:右侧实色面板尽量撑满高度。
-                    .ml(px(2.))
-                    .mr(px(2.))
-                    .mt(px(2.))
-                    .mb(px(2.))
+                    // 四周留缝，右侧实色面板尽量撑满高度。
+                    .ml(px(4.))
+                    .mr(px(4.))
+                    .mt(px(4.))
+                    .mb(px(4.))
                     .rounded(radius::LG)
-                    .bg(palette.canvas)
+                    .bg(panel_bg)
                     .border_1()
                     .border_color(palette.border)
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_background));

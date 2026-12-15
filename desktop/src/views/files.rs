@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,25 +11,26 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{
-    Disableable as _, Icon, InteractiveElementExt as _, Sizable as _,
+    Disableable as _, Icon, InteractiveElementExt as _, Sizable as _, TitleBar,
     WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, RenderImage,
-    Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
-    WeakEntity, Window, div, img, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Div, Entity, Focusable,
+    FontWeight, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render,
+    RenderImage, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, Task, WeakEntity, Window, WindowBounds, WindowOptions, div, img, px, size,
 };
 use purepan_backend::server::events::{TaskEvent, TransferEvent};
 use purepan_backend::server::websocket::WsServerMessage;
 
 use crate::api::file::{self, FileItemWithEncryption};
+use crate::api::media::MAX_TEXT_PREVIEW_BYTES;
 use crate::api::{self, ApiClient};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::app_sidebar::Nav;
@@ -38,6 +40,8 @@ use crate::design::{self, Palette, font, icon, radius, space};
 use crate::file_icons;
 use crate::state::task_cache::v_str;
 use crate::state::{AuthStore, Backend, TaskCache};
+use crate::views::text_preview::TextPreviewView;
+use crate::views::video_player::VideoPlayerView;
 use crate::util;
 
 const PAGE_SIZE: u32 = 50;
@@ -421,7 +425,7 @@ impl TableDelegate for FilesDelegate {
                     let _ = view_dbl.update(cx, |v, cx| {
                         let f = v.delegate(cx).files.iter().find(|f| f.file.fs_id == fs_id).cloned();
                         if let Some(f) = f {
-                            v.download_files(vec![f], window, cx);
+                            v.open_file(f, window, cx);
                         }
                     });
                 }
@@ -447,8 +451,21 @@ impl TableDelegate for FilesDelegate {
                     let _ = view.update(cx, |v, cx| v.handle_file_action(action, f, window, cx));
                 })
         };
-        menu.item(mk("打开", IconName::FolderOpen, FileAction::Open))
-            .item(mk("下载", IconName::Download, FileAction::Download))
+        let name = util::display_name(&f);
+        let is_dir = f.file.isdir == 1;
+        let encrypted = f.is_encrypted || f.is_encrypted_folder;
+        let menu = if is_dir {
+            menu.item(mk("打开", IconName::FolderOpen, FileAction::Open))
+        } else if !encrypted && util::is_text_previewable(&name) {
+            menu.item(mk("查看", IconName::FileText, FileAction::Open))
+        } else if !encrypted && util::is_video_streamable(&name) {
+            menu.item(mk("在线播放", IconName::CirclePlay, FileAction::Open))
+        } else if !encrypted && util::is_audio_streamable(&name) {
+            menu.item(mk("播放音乐", IconName::Music, FileAction::Open))
+        } else {
+            menu
+        };
+        menu.item(mk("下载", IconName::Download, FileAction::Download))
             .item(mk("分享", IconName::Share2, FileAction::Share))
             .item(mk("重命名", IconName::Pencil, FileAction::Rename))
             .item(mk("复制到…", IconName::Copy, FileAction::Copy))
@@ -585,7 +602,17 @@ fn card_menu(
     let menu = if is_dir {
         menu.item(mk("打开", IconName::FolderOpen, FileAction::Open))
     } else {
-        menu
+        let name = util::display_name(&f);
+        let encrypted = f.is_encrypted || f.is_encrypted_folder;
+        if !encrypted && util::is_text_previewable(&name) {
+            menu.item(mk("查看", IconName::FileText, FileAction::Open))
+        } else if !encrypted && util::is_video_streamable(&name) {
+            menu.item(mk("在线播放", IconName::CirclePlay, FileAction::Open))
+        } else if !encrypted && util::is_audio_streamable(&name) {
+            menu.item(mk("播放音乐", IconName::Music, FileAction::Open))
+        } else {
+            menu
+        }
     };
     menu.item(mk("下载", IconName::Download, FileAction::Download))
         .item(mk("分享", IconName::Share2, FileAction::Share))
@@ -844,6 +871,8 @@ impl FilesView {
             FileAction::Open => {
                 if f.file.isdir == 1 {
                     self.navigate_to_dir(f.file.path.clone(), cx);
+                } else {
+                    self.open_file(f, window, cx);
                 }
             }
             FileAction::Rename => self.open_rename_dialog(f, window, cx),
@@ -853,6 +882,154 @@ impl FilesView {
             FileAction::Move => self.open_copy_move_picker(true, vec![f], window, cx),
             FileAction::Share => self.open_share_dialog(vec![f], window, cx),
         }
+    }
+
+    /// 双击或右键“打开”:支持预览的文本/视频在应用内打开,其余走下载。
+    fn open_file(&mut self, f: FileItemWithEncryption, window: &mut Window, cx: &mut Context<Self>) {
+        let name = util::display_name(&f);
+        let encrypted = f.is_encrypted || f.is_encrypted_folder;
+        if !encrypted && util::is_text_previewable(&name) {
+            self.open_text_viewer(f, window, cx);
+        } else if !encrypted && util::is_video_streamable(&name) {
+            self.open_video_player(f, window, cx);
+        } else if !encrypted && util::is_audio_streamable(&name) {
+            self.open_video_player(f, window, cx);
+        } else {
+            self.download_files(vec![f], window, cx);
+        }
+    }
+
+    fn viewer_download_callback(
+        &self,
+        file: FileItemWithEncryption,
+        cx: &mut Context<Self>,
+    ) -> Rc<dyn Fn(&mut Window, &mut App)> {
+        let main_window = self.window_handle;
+        let download_view = cx.entity().downgrade();
+        Rc::new(move |_window, cx| {
+            let file = file.clone();
+            let _ = main_window.update(cx, |_, window, cx| {
+                window.activate_window();
+                let _ = download_view.update(cx, |v, cx| {
+                    v.download_files(vec![file], window, cx);
+                });
+            });
+        })
+    }
+
+    fn open_text_viewer(
+        &mut self,
+        f: FileItemWithEncryption,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if f.is_encrypted || f.is_encrypted_folder {
+            self.toast_sync(
+                window,
+                cx,
+                ToastKind::Warning,
+                "加密文件暂不支持在线查看，请下载后查看",
+            );
+            return;
+        }
+        if f.file.size > MAX_TEXT_PREVIEW_BYTES {
+            self.toast_sync(
+                window,
+                cx,
+                ToastKind::Warning,
+                "文本文件超过 2MB，请下载后查看",
+            );
+            return;
+        }
+        let on_download = self.viewer_download_callback(f.clone(), cx);
+        let file = f;
+        cx.spawn_in(window, async move |_this, cx| {
+            let task = cx.update(|_, app| {
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1040.), px(700.)),
+                        app,
+                    ))),
+                    window_min_size: Some(size(px(680.), px(480.))),
+                    app_id: Some("com.d4go.PurePan".into()),
+                    icon: Some(crate::util::app_icon()),
+                    ..TitleBar::window_options()
+                };
+                let file = file.clone();
+                let on_download = on_download.clone();
+                gpui_kit::open_window(options, app, move |window, cx| {
+                    let title = format!("{} - PurePan", util::display_name(&file));
+                    window.set_window_title(&title);
+                    cx.new(|cx| TextPreviewView::new(&file, on_download.clone(), window, cx))
+                })
+            });
+            match task {
+                Ok(task) => {
+                    if let Err(e) = task.await {
+                        tracing::error!("打开文本查看窗口失败: {e:#}");
+                    }
+                }
+                Err(e) => tracing::error!("打开文本查看窗口失败: {e}"),
+            }
+        })
+        .detach();
+    }
+
+    fn open_video_player(
+        &mut self,
+        f: FileItemWithEncryption,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if f.is_encrypted || f.is_encrypted_folder {
+            self.toast_sync(
+                window,
+                cx,
+                ToastKind::Warning,
+                "加密文件暂不支持在线播放，请下载后查看",
+            );
+            return;
+        }
+        let is_audio = util::is_audio_streamable(&util::display_name(&f));
+        let on_download = self.viewer_download_callback(f.clone(), cx);
+        let file = f;
+        cx.spawn_in(window, async move |_this, cx| {
+            let task = cx.update(|_, app| {
+                let (width, height, min_width, min_height) = if is_audio {
+                    (560., 470., 460., 390.)
+                } else {
+                    (1120., 720., 800., 520.)
+                };
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(width), px(height)),
+                        app,
+                    ))),
+                    window_min_size: Some(size(px(min_width), px(min_height))),
+                    app_id: Some("com.d4go.PurePan".into()),
+                    icon: Some(crate::util::app_icon()),
+                    ..TitleBar::window_options()
+                };
+                let file = file.clone();
+                let on_download = on_download.clone();
+                gpui_kit::open_window(options, app, move |window, cx| {
+                    let title = format!("{} - PurePan", util::display_name(&file));
+                    window.set_window_title(&title);
+                    cx.new(|cx| VideoPlayerView::new(&file, on_download.clone(), window, cx))
+                })
+            });
+            match task {
+                Ok(task) => {
+                    if let Err(e) = task.await {
+                        tracing::error!("打开视频播放窗口失败: {e:#}");
+                    }
+                }
+                Err(e) => tracing::error!("打开视频播放窗口失败: {e}"),
+            }
+        })
+        .detach();
     }
 
     // ── 新建文件夹 ──
@@ -873,7 +1050,7 @@ impl FilesView {
                 .width(px(500.))
                 .child(
                     v_flex().w_full().gap_3()
-                        .child(design::form_row(Some("文件夹名"), Input::new(&input).large().w_full(), &p))
+                        .child(design::form_row(Some("文件夹名"), p.input(&input).large().w_full(), &p))
                         .child(design::form_row(
                             Some("当前路径"),
                             div().w_full().min_w_0().truncate().text_size(font::SM).text_color(p.muted).child(dir.clone()),
@@ -951,7 +1128,7 @@ impl FilesView {
                         div().w_full().min_w_0().truncate().text_size(font::SM).text_color(p.muted).child(original.clone()),
                         &p,
                     ))
-                    .child(design::form_row(Some("新名称"), Input::new(&input).large().w_full(), &p))
+                    .child(design::form_row(Some("新名称"), p.input(&input).large().w_full(), &p))
                     .child(design::form_row(
                         Some("所在目录"),
                         div().w_full().min_w_0().truncate().text_size(font::SM).text_color(p.muted).child(dir.clone()),
@@ -1719,7 +1896,7 @@ impl FilesView {
 
         let search_field = self.search_open.then(|| {
             div().w(px(240.)).child(
-                Input::new(&self.search_input)
+                p.input(&self.search_input)
                     .small()
                     .cleanable(true)
                     .prefix(Icon::new(IconName::Search).size(icon::SM).text_color(p.faint)),
@@ -1855,7 +2032,7 @@ impl FilesView {
                     let _ = view_dbl.update(cx, move |v, cx| v.navigate_to_dir(path, cx));
                 } else {
                     let f = dbl_file.clone();
-                    let _ = view_dbl.update(cx, move |v, cx| v.download_files(vec![f], window, cx));
+                    let _ = view_dbl.update(cx, move |v, cx| v.open_file(f, window, cx));
                 }
             })
             .child(
@@ -2006,7 +2183,7 @@ impl FilesView {
                     let _ = view_dbl.update(cx, move |v, cx| v.navigate_to_dir(path, cx));
                 } else {
                     let f = dbl_file.clone();
-                    let _ = view_dbl.update(cx, move |v, cx| v.download_files(vec![f], window, cx));
+                    let _ = view_dbl.update(cx, move |v, cx| v.open_file(f, window, cx));
                 }
             })
             .child(

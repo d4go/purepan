@@ -1,4 +1,4 @@
-//! 系统设置页:账号、下载/上传、安全与网络、窗口与关于。
+//! 系统设置页:通用、传输、账号和安全与网络。
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
@@ -15,9 +15,8 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, ClickEvent, Context, Div, Entity,
-    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Render, RenderImage, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Window, div, img, px,
+    Focusable as _, FontWeight, IntoElement, ObjectFit, ParentElement as _, Render, RenderImage,
+    Styled as _, StyledImage as _, Subscription, Window, div, img, px,
 };
 use serde_json::{Value, json};
 
@@ -30,12 +29,23 @@ use crate::components::dialogs::file_picker::{LocalFilePicker, PickerMode};
 use crate::components::dialogs::update_dialog::UpdateDialog;
 use crate::components::toast;
 use crate::design::{self, Palette, font, icon, radius, space};
-use crate::state::{Backend, ThemePref};
+use crate::file_icons;
+use crate::state::{Backend, ThemePref, UiPrefs};
 use crate::util;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    General,
+    Transfers,
+    Accounts,
+    Security,
+}
+
 pub struct SettingsView {
+    section: Section,
     controller: Entity<AppController>,
     config: Value,
+    loading: bool,
     accounts: Vec<AccountSummary>,
     avatars: HashMap<u64, Arc<RenderImage>>,
     enc: Option<EncryptionStatusResponse>,
@@ -55,6 +65,8 @@ pub struct SettingsView {
     show_minimized_progress: bool,
     check_update_on_startup: bool,
     saving: bool,
+    save_queued: bool,
+    saved_once: bool,
     action_busy: Option<String>,
     dirty: bool,
     window_handle: AnyWindowHandle,
@@ -65,6 +77,7 @@ fn card(p: &Palette) -> Div {
     v_flex()
         .w_full()
         .rounded(radius::LG)
+        .shadow(p.card_shadow(false))
         .bg(p.card)
         .border_1()
         .border_color(p.border)
@@ -141,7 +154,7 @@ fn setting_row(
         .min_h(px(60.))
         .child(
             v_flex()
-                .w(px(210.))
+                .w(px(186.))
                 .flex_shrink_0()
                 .gap(px(2.))
                 .child(
@@ -165,6 +178,7 @@ fn setting_row(
                 .flex_1()
                 .min_w_0()
                 .items_center()
+                .justify_end()
                 .gap(space::SM)
                 .child(control),
         )
@@ -197,16 +211,15 @@ fn segmented(p: &Palette, items: Vec<AnyElement>) -> AnyElement {
 }
 
 fn num_field(label: &str, input: &Entity<InputState>, p: &Palette) -> AnyElement {
-    h_flex()
-        .gap(space::SM)
-        .items_center()
+    v_flex()
+        .gap(space::XS)
         .child(
             div()
                 .text_size(font::XS)
                 .text_color(p.muted)
                 .child(label.to_string()),
         )
-        .child(Input::new(input).w(px(72.)))
+        .child(p.input(input).w(px(84.)))
         .into_any_element()
 }
 
@@ -235,24 +248,13 @@ fn seg_item<G>(label: &'static str, selected: bool, p: &Palette, handler: G) -> 
 where
     G: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
-    let fg = if selected { p.text } else { p.muted };
-    let hover_fg = p.text;
-    h_flex()
-        .id(label)
-        .h(px(28.))
-        .px(space::MD)
-        .rounded(radius::SM)
-        .cursor_pointer()
-        .text_size(font::SM)
-        .font_weight(if selected {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_color(fg)
-        .hover(move |s| s.text_color(hover_fg))
-        .when(selected, |d| d.bg(p.card).border_1().border_color(p.border))
-        .child(label)
+    Button::new(label)
+        .ghost()
+        .small()
+        .toggled(selected)
+        .label(label)
+        .text_color(if selected { p.primary_text } else { p.muted })
+        .when(selected, |button| button.bg(p.card))
         .on_click(handler)
         .into_any_element()
 }
@@ -269,10 +271,10 @@ impl SettingsView {
         };
         let download_dir = mk(cx, "下载目录");
         let dl_threads = mk(cx, "下载线程");
-        let dl_concurrent = mk(cx, "并发任务");
+        let dl_concurrent = mk(cx, "同时下载");
         let dl_retries = mk(cx, "重试次数");
         let ul_threads = mk(cx, "上传线程");
-        let ul_concurrent = mk(cx, "并发任务");
+        let ul_concurrent = mk(cx, "同时上传");
         let ul_retries = mk(cx, "重试次数");
         let sub = cx.subscribe(&hub, |this, _, ev, cx| {
             if matches!(ev, UiEvent::AccountChanged { .. }) {
@@ -295,8 +297,10 @@ impl SettingsView {
             subs.push(
                 cx.subscribe_in(&input, window, move |this, _, ev, window, cx| match ev {
                     InputEvent::Change => {
-                        if input_for_cb.read(cx).focus_handle(cx).is_focused(window) {
+                        if !this.dirty && input_for_cb.read(cx).focus_handle(cx).is_focused(window)
+                        {
                             this.dirty = true;
+                            cx.notify();
                         }
                     }
                     InputEvent::Blur | InputEvent::PressEnter { .. } => {
@@ -309,8 +313,10 @@ impl SettingsView {
             );
         }
         let mut v = Self {
+            section: Section::General,
             controller,
             config: Value::Null,
+            loading: true,
             accounts: Vec::new(),
             avatars: HashMap::new(),
             enc: None,
@@ -329,6 +335,8 @@ impl SettingsView {
             show_minimized_progress: false,
             check_update_on_startup: true,
             saving: false,
+            save_queued: false,
+            saved_once: false,
             action_busy: None,
             dirty: false,
             window_handle: window.window_handle(),
@@ -345,6 +353,8 @@ impl SettingsView {
     }
 
     fn load_all(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        cx.notify();
         self.load_accounts(cx);
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
@@ -360,6 +370,7 @@ impl SettingsView {
                 .await
                 .ok();
             let _ = this.update(cx, |this, cx| {
+                this.loading = false;
                 if let Ok(c) = cfg {
                     this.config = serde_json::to_value(&c).unwrap_or(Value::Null);
                     this.populate_inputs(cx);
@@ -485,6 +496,12 @@ impl SettingsView {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        // 快速切换主题时，先完成当前写入，再保存最后选择，避免旧请求覆盖新值。
+        if self.saving {
+            self.save_queued = true;
+            cx.notify();
+            return;
+        }
         let rd = |e: &Entity<InputState>| e.read(cx).value().trim().to_string();
         let new_dir = rd(&self.download_dir);
         let new_dir_state = new_dir.clone();
@@ -519,6 +536,8 @@ impl SettingsView {
         } else {
             "close"
         });
+        let icons = cx.global::<UiPrefs>().icon_theme;
+        cfg["ui"]["icon_theme"] = json!(icons);
         cfg["ui"]["theme"] = json!(match self.theme {
             0 => "light",
             1 => "dark",
@@ -527,6 +546,7 @@ impl SettingsView {
         cfg["ui"]["check_update_on_startup"] = json!(self.check_update_on_startup);
         let show_minimized_progress = self.show_minimized_progress;
         cfg["ui"]["show_minimized_progress"] = json!(show_minimized_progress);
+        self.dirty = false;
         self.saving = true;
         cx.notify();
         let b = cx.global::<Backend>();
@@ -536,9 +556,10 @@ impl SettingsView {
             let r = api::call_api(&rt, move || async move { a.update_config_value(c).await }).await;
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
+                let queued = std::mem::take(&mut this.save_queued);
                 match r {
                     Ok(_) => {
-                        this.dirty = false;
+                        this.config["ui"]["icon_theme"] = json!(icons);
                         this.config["download"]["download_dir"] = json!(new_dir_state);
                         this.config["ui"]["show_minimized_progress"] =
                             json!(show_minimized_progress);
@@ -550,16 +571,26 @@ impl SettingsView {
                             let hub = this.controller.read(cx).hub.clone();
                             hub.update(cx, |_, cx| cx.emit(UiEvent::DownloadDirChanged));
                         }
-                        this.toast(cx, ToastKind::Success, "设置已保存");
+                        this.saved_once = true;
                     }
-                    Err(e) => {
+                    Err(e) if !queued => {
+                        this.dirty = true;
+                        let previous =
+                            serde_json::from_value(this.config["ui"]["icon_theme"].clone())
+                                .unwrap_or_default();
+                        crate::theme::apply_icon_theme(previous, cx);
                         this.show_minimized_progress = this.config["ui"]["show_minimized_progress"]
                             .as_bool()
                             .unwrap_or(false);
                         this.toast(cx, ToastKind::Error, e.message());
                     }
+                    Err(_) => {}
                 }
-                cx.notify();
+                if queued {
+                    this.save(cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -575,7 +606,9 @@ impl SettingsView {
     }
 
     fn switch_account(&mut self, uid: u64, cx: &mut Context<Self>) {
-        if self.action_busy.is_some() { return; }
+        if self.action_busy.is_some() {
+            return;
+        }
         self.action_busy = Some(format!("switch:{uid}"));
         cx.notify();
         let b = cx.global::<Backend>();
@@ -596,8 +629,46 @@ impl SettingsView {
         .detach();
     }
 
+    fn confirm_removal(
+        action: &'static str,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        confirm: impl Fn(&mut Self, &mut Context<Self>) + Copy + 'static,
+    ) {
+        let view = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog: Dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .title(format!("{action}？"))
+                .width(px(440.))
+                .child(message.clone())
+                .footer(
+                    h_flex()
+                        .gap(space::SM)
+                        .justify_end()
+                        .child(
+                            Button::new("settings-cancel")
+                                .label("取消")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("settings-remove")
+                                .danger()
+                                .label(action)
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = view.update(cx, confirm);
+                                }),
+                        ),
+                )
+        });
+    }
+
     fn delete_account(&mut self, uid: u64, cx: &mut Context<Self>) {
-        if self.action_busy.is_some() { return; }
+        if self.action_busy.is_some() {
+            return;
+        }
         self.action_busy = Some(format!("del-account:{uid}"));
         cx.notify();
         let b = cx.global::<Backend>();
@@ -623,7 +694,9 @@ impl SettingsView {
     }
 
     fn gen_key(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy.is_some() { return; }
+        if self.action_busy.is_some() {
+            return;
+        }
         self.action_busy = Some("gen-key".into());
         cx.notify();
         let b = cx.global::<Backend>();
@@ -650,7 +723,9 @@ impl SettingsView {
     }
 
     fn export_key(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy.is_some() { return; }
+        if self.action_busy.is_some() {
+            return;
+        }
         self.action_busy = Some("export-key".into());
         cx.notify();
         let b = cx.global::<Backend>();
@@ -664,7 +739,7 @@ impl SettingsView {
                 this.action_busy = None;
                 match r {
                     Ok(key) => {
-                        let _ = wh.update(cx, |_, w, cx| {
+                        let _ = wh.update(cx, |_, _, cx| {
                             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(key.clone()));
                         });
                         this.toast(cx, ToastKind::Success, "密钥已复制到剪贴板");
@@ -678,7 +753,9 @@ impl SettingsView {
     }
 
     fn delete_key(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy.is_some() { return; }
+        if self.action_busy.is_some() {
+            return;
+        }
         self.action_busy = Some("del-key".into());
         cx.notify();
         let b = cx.global::<Backend>();
@@ -705,7 +782,9 @@ impl SettingsView {
     }
 
     fn test_proxy(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy.is_some() { return; }
+        if self.action_busy.is_some() {
+            return;
+        }
         self.action_busy = Some("test-proxy".into());
         cx.notify();
         let proxy: purepan_backend::common::ProxyConfig =
@@ -721,7 +800,7 @@ impl SettingsView {
                     Ok(resp) if resp.success => this.toast(
                         cx,
                         ToastKind::Success,
-                        format!("代理正常 ({}ms)", resp.latency_ms.unwrap_or(0)),
+                        format!("连接正常，延迟 {} 毫秒", resp.latency_ms.unwrap_or(0)),
                     ),
                     Ok(resp) => this.toast(
                         cx,
@@ -785,56 +864,103 @@ impl SettingsView {
     }
 }
 
-impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = design::palette(cx);
-
-        let header = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
+// 用同一套简化窗口示意三种外观，跟随系统使用明暗各半的预览。
+fn appearance_preview(mode: usize) -> Div {
+    let pane = |dark: bool| {
+        let (base, bar, ink) = if dark {
+            (0x242C3A, 0x38445A, 0x64748B)
+        } else {
+            (0xFFFFFF, 0xE7EEFA, 0xC7D3E6)
+        };
+        v_flex()
+            .flex_1()
+            .h_full()
+            .bg(gpui_kit::rgb(base))
+            .child(div().h(px(10.)).bg(gpui_kit::rgb(bar)))
             .child(
                 v_flex()
-                    .gap(px(2.))
+                    .gap(px(5.))
+                    .p(space::SM)
                     .child(
                         div()
-                            .text_size(font::LG)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child("设置"),
+                            .h(px(4.))
+                            .w_1_2()
+                            .rounded_full()
+                            .bg(gpui_kit::rgb(0x5382F6)),
                     )
                     .child(
                         div()
-                            .text_size(font::XS)
-                            .text_color(p.muted)
-                            .child("管理账号、下载上传、安全与窗口偏好"),
+                            .h(px(4.))
+                            .w_full()
+                            .rounded_full()
+                            .bg(gpui_kit::rgb(ink)),
+                    )
+                    .child(
+                        div()
+                            .h(px(4.))
+                            .w_2_3()
+                            .rounded_full()
+                            .bg(gpui_kit::rgb(ink)),
                     ),
             )
-            .child(if self.saving {
-                h_flex()
-                    .items_center()
-                    .gap(space::XS)
-                    .px(space::MD)
-                    .py(px(5.))
-                    .rounded_full()
-                    .bg(p.primary_soft)
-                    .text_size(font::XS)
-                    .text_color(p.on_primary_soft)
-                    .child(Spinner::new().with_size(px(12.)).color(p.primary))
-                    .child("保存中…")
-                    .into_any_element()
-            } else {
-                div()
-                    .text_size(font::XS)
-                    .text_color(p.muted)
-                    .child("更改会自动保存")
-                    .into_any_element()
-            });
+    };
+    h_flex()
+        .w_full()
+        .h(px(49.))
+        .rounded(radius::SM)
+        .overflow_hidden()
+        .when(mode != 1, |d| d.child(pane(false)))
+        .when(mode != 0, |d| d.child(pane(true)))
+}
 
+fn choice_tile(
+    group: &'static str,
+    index: usize,
+    label: &'static str,
+    active: bool,
+    preview: Div,
+    p: &Palette,
+) -> Button {
+    Button::new((group, index))
+        .ghost()
+        .accessibility_label(label)
+        .toggled(active)
+        .flex_1()
+        .h(px(98.))
+        .p(px(3.))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(space::XS)
+                .p(space::SM)
+                .rounded(radius::MD)
+                .border_1()
+                .border_color(if active { p.primary } else { p.border })
+                .bg(if active { p.primary_soft } else { p.inset })
+                .child(preview)
+                .child(
+                    h_flex()
+                        .justify_center()
+                        .gap(space::XS)
+                        .text_size(font::SM)
+                        .text_color(if active { p.primary_text } else { p.muted })
+                        .when(active, |d| {
+                            d.child(Icon::new(IconName::Check).size(px(14.)))
+                        })
+                        .child(label),
+                ),
+        )
+}
+
+impl SettingsView {
+    fn accounts_panel(&self, cx: &Context<Self>) -> Div {
+        let p = design::palette(cx);
         // 账号
         let action_busy = self.action_busy.clone();
         let any_busy = action_busy.is_some();
         let add_account = Button::new("set-add-account")
+            .primary()
             .small()
             .icon(IconName::Plus)
             .label("添加账号")
@@ -846,7 +972,7 @@ impl Render for SettingsView {
             .child(section_header(
                 IconName::Users,
                 "账号",
-                "管理已登录的百度网盘账号",
+                "在这台设备上添加或切换百度网盘账号",
                 &p,
                 Some(add_account),
             ))
@@ -879,13 +1005,13 @@ impl Render for SettingsView {
                             .text_size(font::SM)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child("尚未登录账号"),
+                            .child("还没有添加账号"),
                     )
                     .child(
                         div()
                             .text_size(font::XS)
                             .text_color(p.muted)
-                            .child("添加百度网盘账号后即可管理文件与传输"),
+                            .child("点击右上角的“添加账号”登录百度网盘"),
                     ),
             );
         }
@@ -901,7 +1027,8 @@ impl Render for SettingsView {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| a.username.clone());
             let uid_switch = uid;
-            let uid_del = uid;
+            let remove_message =
+                format!("将从这台设备移除账号“{name}”（UID {uid}），并停止该账号正在运行的任务。");
             let switch_key = format!("switch:{uid}");
             let del_key = format!("del-account:{uid}");
             let switch_busy = action_busy.as_deref() == Some(switch_key.as_str());
@@ -971,69 +1098,71 @@ impl Render for SettingsView {
                                     .ghost()
                                     .small()
                                     .icon(IconName::Trash)
+                                    .tooltip("从此设备移除账号")
                                     .loading(del_busy)
                                     .disabled(any_busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.delete_account(uid_del, cx)
+                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                        Self::confirm_removal(
+                                            "移除账号",
+                                            remove_message.clone(),
+                                            window,
+                                            cx,
+                                            move |view, cx| view.delete_account(uid, cx),
+                                        )
                                     })),
                             ),
                     ),
             );
         }
 
+        account_card
+    }
+
+    fn transfer_panel(&self, cx: &Context<Self>) -> Div {
+        let p = design::palette(cx);
         // 下载
         let mut dl_card = card(&p)
             .child(section_header(
                 IconName::Download,
                 "下载",
-                "下载目录、并发参数与下载前确认",
+                "设置保存位置和下载任务数量",
                 &p,
                 None,
             ))
             .child(divider(&p));
         dl_card = dl_card.child(setting_row(
             &p,
-            "下载目录",
-            Some("文件默认保存到该目录"),
+            "默认保存位置",
+            None,
             h_flex()
                 .flex_1()
                 .min_w_0()
                 .items_center()
                 .gap(space::SM)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.download_dir)),
-                )
-                .child(
-                    Button::new("set-pick-dir")
-                        .small()
-                        .label("选择目录")
-                        .h(px(32.))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.pick_download_dir(window, cx)),
-                        ),
-                ),
+                .child(div().flex_1().min_w_0().child(p.input(&self.download_dir)))
+                .child(Button::new("set-pick-dir").label("选择目录").on_click(
+                    cx.listener(|this, _, window, cx| this.pick_download_dir(window, cx)),
+                )),
         ));
         dl_card = dl_card.child(row_divider(&p));
         dl_card = dl_card.child(setting_row(
             &p,
-            "下载并发",
-            Some("线程 / 并发任务 / 重试次数"),
+            "下载任务上限",
+            None,
             h_flex()
                 .items_center()
                 .gap(space::LG)
-                .child(num_field("线程", &self.dl_threads, &p))
-                .child(num_field("并发", &self.dl_concurrent, &p))
-                .child(num_field("重试", &self.dl_retries, &p)),
+                .child(num_field("总线程数", &self.dl_threads, &p))
+                .child(num_field("同时下载", &self.dl_concurrent, &p))
+                .child(num_field("重试次数", &self.dl_retries, &p)),
         ));
         dl_card = dl_card.child(row_divider(&p));
         dl_card = dl_card.child(setting_row(
             &p,
-            "每次下载前询问",
-            Some("开始下载前逐个确认文件"),
+            "每次询问保存位置",
+            Some("下载前先选择文件夹"),
             Switch::new("set-ask")
+                .accessibility_label("每次询问保存位置")
                 .checked(self.ask_each_time)
                 .on_change(cx.listener(|this, checked, _, cx| {
                     this.ask_each_time = *checked;
@@ -1048,28 +1177,29 @@ impl Render for SettingsView {
             .child(section_header(
                 IconName::Upload,
                 "上传",
-                "上传并发与文件过滤",
+                "设置任务上限和文件夹上传规则",
                 &p,
                 None,
             ))
             .child(divider(&p));
         ul_card = ul_card.child(setting_row(
             &p,
-            "上传并发",
-            Some("线程 / 并发任务 / 重试次数"),
+            "上传任务上限",
+            None,
             h_flex()
                 .items_center()
                 .gap(space::LG)
-                .child(num_field("线程", &self.ul_threads, &p))
-                .child(num_field("并发", &self.ul_concurrent, &p))
-                .child(num_field("重试", &self.ul_retries, &p)),
+                .child(num_field("总线程数", &self.ul_threads, &p))
+                .child(num_field("同时上传", &self.ul_concurrent, &p))
+                .child(num_field("重试次数", &self.ul_retries, &p)),
         ));
         ul_card = ul_card.child(row_divider(&p));
         ul_card = ul_card.child(setting_row(
             &p,
             "跳过隐藏文件",
-            Some("上传时忽略以 . 开头的文件"),
+            Some("上传文件夹时，忽略名称以点号开头的文件和文件夹"),
             Switch::new("set-hidden")
+                .accessibility_label("跳过隐藏文件")
                 .checked(self.skip_hidden)
                 .on_change(cx.listener(|this, checked, _, cx| {
                     this.skip_hidden = *checked;
@@ -1079,11 +1209,19 @@ impl Render for SettingsView {
                 })),
         ));
 
+        v_flex().gap(space::LG).child(dl_card).child(ul_card)
+    }
+
+    fn security_panel(&self, cx: &Context<Self>) -> Div {
+        let p = design::palette(cx);
+        let action_busy = self.action_busy.clone();
+        let any_busy = action_busy.is_some();
         // 安全与网络
         let has_key = matches!(&self.enc, Some(e) if e.has_key);
         let enc_text = match &self.enc {
-            Some(e) if e.has_key => format!("已启用 · {}", e.algorithm),
-            _ => "未配置密钥".to_string(),
+            Some(e) if e.has_key => format!("已设置 · {}", e.algorithm),
+            Some(_) => "未设置".to_string(),
+            None => "状态未知".to_string(),
         };
         let enc_pill = if has_key {
             status_pill(&enc_text, p.success_soft, p.on_success_soft)
@@ -1094,7 +1232,7 @@ impl Render for SettingsView {
             .as_str()
             .unwrap_or("none");
         let proxy_text = if proxy_type == "none" {
-            "直连（no_proxy）".to_string()
+            "直接连接".to_string()
         } else {
             format!("代理（{proxy_type}）")
         };
@@ -1110,17 +1248,18 @@ impl Render for SettingsView {
         sec_card = sec_card.child(setting_row(
             &p,
             "加密密钥",
-            Some("用于加密保存登录会话与配置"),
+            Some("用于加密备份文件，请妥善保管"),
             h_flex()
                 .flex_1()
                 .min_w_0()
                 .items_center()
                 .gap(space::SM)
-                .child(div().flex_1().min_w_0().child(enc_pill))
+                .flex_wrap()
+                .child(enc_pill)
                 .child(
                     Button::new("set-gen-key")
                         .small()
-                        .label("生成")
+                        .label(if has_key { "生成新密钥" } else { "生成密钥" })
                         .loading(action_busy.as_deref() == Some("gen-key"))
                         .disabled(any_busy)
                         .on_click(cx.listener(|this, _, _, cx| this.gen_key(cx))),
@@ -1128,27 +1267,30 @@ impl Render for SettingsView {
                 .child(
                     Button::new("set-export-key")
                         .small()
-                        .label("导出")
+                        .label("复制密钥")
                         .loading(action_busy.as_deref() == Some("export-key"))
-                        .disabled(any_busy)
+                        .disabled(any_busy || !has_key)
                         .on_click(cx.listener(|this, _, _, cx| this.export_key(cx))),
                 )
                 .child(
                     Button::new("set-del-key")
                         .small()
-                        .label("删除")
+                        .label("清除全部密钥")
                         .bg(p.danger_soft)
                         .text_color(p.on_danger_soft)
                         .loading(action_busy.as_deref() == Some("del-key"))
                         .disabled(any_busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.delete_key(cx))),
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            let message = "将永久删除本机当前和历史密钥，影响所有账号。没有对应密钥的备份，就无法解密已加密的文件。";
+                            Self::confirm_removal("清除全部密钥", message.into(), window, cx, Self::delete_key)
+                        })),
                 ),
         ));
         sec_card = sec_card.child(row_divider(&p));
         sec_card = sec_card.child(setting_row(
             &p,
             "网络代理",
-            Some("访问网盘接口使用的代理模式"),
+            Some("当前访问网盘的连接方式"),
             h_flex()
                 .flex_1()
                 .min_w_0()
@@ -1160,7 +1302,6 @@ impl Render for SettingsView {
                         .min_w_0()
                         .items_center()
                         .gap(space::SM)
-                        .child(div().size(px(7.)).rounded_full().bg(p.success_text))
                         .child(
                             div()
                                 .text_size(font::SM)
@@ -1178,67 +1319,95 @@ impl Render for SettingsView {
                 ),
         ));
 
+        sec_card
+    }
+
+    fn general_panel(&self, window: &mut Window, cx: &Context<Self>) -> Div {
+        let p = design::palette(cx);
+        let mut previews = h_flex().gap(space::MD).px(px(20.)).pb(space::LG);
+        for (mode, label) in ["浅色", "深色", "跟随系统"].into_iter().enumerate() {
+            let active = self.theme == mode;
+            previews = previews.child(
+                choice_tile(
+                    "appearance",
+                    mode,
+                    label,
+                    active,
+                    appearance_preview(mode),
+                    &p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.theme != mode {
+                        this.theme = mode;
+                        this.apply_theme(cx);
+                        this.dirty = true;
+                        this.save(cx);
+                    }
+                })),
+            );
+        }
+        let appearance = card(&p)
+            .child(section_header(
+                IconName::AppWindow,
+                "外观",
+                "跟随系统时，窗口会随系统外观切换",
+                &p,
+                None,
+            ))
+            .child(previews);
+        let mut samples = h_flex().gap(space::MD).px(px(20.)).pb(space::LG);
+        for (index, (theme, label)) in file_icons::THEMES.into_iter().enumerate() {
+            let active = cx.global::<UiPrefs>().icon_theme == theme;
+            let mut preview = h_flex()
+                .w_full()
+                .h(px(49.))
+                .justify_center()
+                .gap(space::SM)
+                .rounded(radius::SM)
+                .bg(p.card);
+            for (name, folder) in [
+                ("", true),
+                ("clip.mp4", false),
+                ("photo.png", false),
+                ("song.flac", false),
+            ] {
+                let base = file_icons::icon_path_for(name, folder);
+                preview = preview.child(img(file_icons::themed_path(theme, base)).size(px(26.)));
+            }
+            samples = samples.child(
+                choice_tile("icon-theme", index, label, active, preview, &p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if cx.global::<UiPrefs>().icon_theme != theme {
+                            crate::theme::apply_icon_theme(theme, cx);
+                            this.save(cx);
+                        }
+                    },
+                )),
+            );
+        }
+        let icon_themes = card(&p)
+            .child(section_header(
+                IconName::Folder,
+                "图标主题",
+                "为网盘、本地文件和传输列表选择图标样式",
+                &p,
+                None,
+            ))
+            .child(samples);
         // 窗口与关于
         let mut win_card = card(&p)
             .child(section_header(
                 IconName::AppWindow,
-                "窗口与关于",
-                "外观主题、后台行为与版本更新",
+                "窗口与更新",
+                "管理后台任务和版本更新",
                 &p,
                 None,
             ))
             .child(divider(&p));
         win_card = win_card.child(setting_row(
             &p,
-            "外观主题",
-            Some("浅色、深色或跟随系统外观"),
-            segmented(
-                &p,
-                vec![
-                    seg_item(
-                        "浅色",
-                        self.theme == 0,
-                        &p,
-                        cx.listener(|this, _, _, cx| {
-                            this.theme = 0;
-                            this.apply_theme(cx);
-                            this.dirty = true;
-                            this.save(cx);
-                            cx.notify();
-                        }),
-                    ),
-                    seg_item(
-                        "深色",
-                        self.theme == 1,
-                        &p,
-                        cx.listener(|this, _, _, cx| {
-                            this.theme = 1;
-                            this.apply_theme(cx);
-                            this.dirty = true;
-                            this.save(cx);
-                            cx.notify();
-                        }),
-                    ),
-                    seg_item(
-                        "跟随系统",
-                        self.theme == 2,
-                        &p,
-                        cx.listener(|this, _, _, cx| {
-                            this.theme = 2;
-                            this.apply_theme(cx);
-                            this.dirty = true;
-                            this.save(cx);
-                            cx.notify();
-                        }),
-                    ),
-                ],
-            ),
-        ));
-        win_card = win_card.child(row_divider(&p));
-        win_card = win_card.child(setting_row(
-            &p,
-            "关闭按钮行为",
-            Some("关闭窗口时退出程序或隐藏到系统托盘"),
+            "关闭主窗口时",
+            None,
             segmented(
                 &p,
                 vec![
@@ -1270,7 +1439,7 @@ impl Render for SettingsView {
         win_card = win_card.child(row_divider(&p));
         let progress_supported = crate::shell::task_progress::is_supported(window);
         let progress_switch = Switch::new("set-minimized-progress")
-            .accessibility_label("后台运行时显示任务进度")
+            .accessibility_label("显示任务进度悬浮窗")
             .checked(self.show_minimized_progress)
             .disabled(self.saving || self.config.is_null() || !progress_supported)
             .on_change(cx.listener(|this, checked, _, cx| {
@@ -1285,16 +1454,17 @@ impl Render for SettingsView {
         };
         win_card = win_card.child(setting_row(
             &p,
-            "后台运行时显示任务进度",
-            Some("在桌面右下角显示可拖动的精简进度卡片"),
+            "显示任务进度悬浮窗",
+            Some("后台运行时，在桌面显示传输进度"),
             progress_control,
         ));
         win_card = win_card.child(row_divider(&p));
         win_card = win_card.child(setting_row(
             &p,
             "启动时检查更新",
-            Some("启动后静默检查新版本"),
+            None,
             Switch::new("set-check-update")
+                .accessibility_label("启动时检查更新")
                 .checked(self.check_update_on_startup)
                 .on_change(cx.listener(|this, checked, _, cx| {
                     this.check_update_on_startup = *checked;
@@ -1306,8 +1476,8 @@ impl Render for SettingsView {
         win_card = win_card.child(row_divider(&p));
         win_card = win_card.child(setting_row(
             &p,
-            "版本",
-            Some("当前应用版本与更新检查"),
+            "当前版本",
+            None,
             h_flex()
                 .flex_1()
                 .items_center()
@@ -1333,24 +1503,136 @@ impl Render for SettingsView {
                 ),
         ));
 
-        let page = v_flex()
-            .w_full()
-            .max_w(px(900.))
+        v_flex()
             .gap(space::LG)
-            .px(px(28.))
-            .py(px(24.))
-            .child(header)
-            .child(account_card)
-            .child(dl_card)
-            .child(ul_card)
-            .child(sec_card)
-            .child(win_card);
+            .child(appearance)
+            .child(icon_themes)
+            .child(win_card)
+    }
+}
 
-        v_flex().flex_1().h_full().overflow_hidden().child(
-            div()
-                .flex_1()
-                .overflow_y_scrollbar()
-                .child(div().flex().justify_center().w_full().child(page)),
-        )
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = design::palette(cx);
+        let header = h_flex()
+            .w_full()
+            .items_center()
+            .gap(space::MD)
+            .child(
+                div()
+                    .text_size(px(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child("设置"),
+            )
+            .child(if self.config.is_null() {
+                div().into_any_element()
+            } else if self.saving {
+                h_flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .px(space::MD)
+                    .py(px(5.))
+                    .rounded_full()
+                    .bg(p.primary_soft)
+                    .text_size(font::XS)
+                    .text_color(p.on_primary_soft)
+                    .child(Spinner::new().with_size(px(12.)).color(p.primary))
+                    .child("保存中…")
+                    .into_any_element()
+            } else if self.saved_once && !self.dirty {
+                h_flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .text_size(font::XS)
+                    .text_color(p.success_text)
+                    .child(Icon::new(IconName::Check).size(px(14.)))
+                    .child("已保存")
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(font::XS)
+                    .text_color(p.muted)
+                    .child(if self.dirty {
+                        "有未保存的更改"
+                    } else {
+                        "更改会自动保存"
+                    })
+                    .into_any_element()
+            });
+
+        let mut tabs = h_flex().gap(space::XS);
+        for (section, label, icon) in [
+            (Section::General, "通用", IconName::AppWindow),
+            (Section::Transfers, "传输", IconName::Download),
+            (Section::Accounts, "账号", IconName::Users),
+            (Section::Security, "安全与网络", IconName::ShieldCheck),
+        ] {
+            let selected = self.section == section;
+            tabs = tabs.child(
+                Button::new(label)
+                    .ghost()
+                    .icon(icon)
+                    .label(label)
+                    .toggled(selected)
+                    .when(selected, |b| {
+                        b.bg(p.primary_soft).text_color(p.on_primary_soft)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.section = section;
+                        cx.notify();
+                    })),
+            );
+        }
+        let panel = match self.section {
+            Section::Accounts => self.accounts_panel(cx),
+            _ if self.config.is_null() => {
+                let state = card(&p)
+                    .items_center()
+                    .gap(space::MD)
+                    .py(space::XXL)
+                    .text_size(font::SM)
+                    .text_color(p.muted);
+                if self.loading {
+                    state
+                        .child(Spinner::new().color(p.primary))
+                        .child("正在读取设置…")
+                } else {
+                    state.child("暂时无法读取设置").child(
+                        Button::new("settings-retry")
+                            .label("重新加载")
+                            .on_click(cx.listener(|this, _, _, cx| this.load_all(cx))),
+                    )
+                }
+            }
+            Section::General => self.general_panel(window, cx),
+            Section::Transfers => self.transfer_panel(cx),
+            Section::Security => self.security_panel(cx),
+        };
+        let column = || v_flex().w_full().max_w(px(860.)).px(space::XL);
+        v_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                h_flex().justify_center().flex_shrink_0().child(
+                    column()
+                        .pt(space::XL)
+                        .gap(space::MD)
+                        .pb(space::LG)
+                        .child(header)
+                        .child(tabs),
+                ),
+            )
+            .child(
+                div().flex_1().min_h_0().overflow_y_scrollbar().child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .w_full()
+                        .child(column().pt(space::XS).pb(space::XL).child(panel)),
+                ),
+            )
     }
 }

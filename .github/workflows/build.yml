@@ -76,6 +76,8 @@ jobs:
             libx11-xcb-dev \
             libssl-dev \
             libzstd-dev \
+            libasound2-dev \
+            pkg-config \
             libvulkan1 \
             mesa-vulkan-drivers
 

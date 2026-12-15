@@ -87,6 +87,7 @@ parking_lot = "0.12"
 # URL编码
 urlencoding = "2.1"
 regex = "1.12.2"
+encoding_rs = "0.8"
 
 # 系统信息（内存监控）
 sysinfo = "0.30"

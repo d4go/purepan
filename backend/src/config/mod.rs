@@ -301,9 +301,21 @@ pub enum ThemeSetting {
     System,
 }
 
+/// 文件图标样式，独立于窗口的明暗模式。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IconTheme {
+    #[default]
+    Gradient,
+    Line,
+    Geometric,
+}
+
 /// UI 配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiConfig {
+    #[serde(default)]
+    pub icon_theme: IconTheme,
     /// 窗口关闭按钮行为
     #[serde(default = "default_close_behavior")]
     pub close_behavior: CloseBehavior,
@@ -323,6 +335,7 @@ impl Default for UiConfig {
         Self {
             close_behavior: default_close_behavior(),
             theme: ThemeSetting::default(),
+            icon_theme: IconTheme::default(),
             show_minimized_progress: false,
             check_update_on_startup: default_check_update_on_startup(),
         }
