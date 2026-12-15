@@ -1,6 +1,8 @@
 //! 下载管理页:总览头部(活跃数 / 实时总速度) + 三段式任务卡片(类型图标、进度、
 //! 元信息、操作),文件夹聚合行 + 单文件行,实时进度来自 TaskCache(WS 驱动)。
 
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
@@ -19,10 +21,12 @@ use crate::api::{self, download::BatchOperationRequest};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::app_sidebar::Nav;
 use crate::components::task_ui::{
-    circle_button, progress_bar, sep_dot, soft_pill, status_label, status_tag, task_card,
+    circle_button, circle_button_loading, progress_bar, sep_dot, soft_pill, status_label, status_tag,
+    task_card,
 };
 use crate::components::toast;
 use crate::design::{self, Palette, font, icon, radius, space};
+use crate::file_icons;
 use crate::state::task_cache::{v_bool, v_f64, v_str, v_u64};
 use crate::state::{Backend, TaskCache};
 use crate::util;
@@ -35,6 +39,9 @@ pub struct DownloadsView {
     hub: Entity<EventHub>,
     window_handle: AnyWindowHandle,
     delete_target: Option<(String, bool)>, // (id, is_folder)
+    busy_rows: HashSet<String>,
+    batch_pending: Option<&'static str>,
+    deleting: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -47,7 +54,15 @@ impl DownloadsView {
         })];
         // 进入页面请求快照
         cx.global::<Backend>().ws.request_snapshot();
-        Self { hub, window_handle: window.window_handle(), delete_target: None, _subscriptions: subs }
+        Self {
+            hub,
+            window_handle: window.window_handle(),
+            delete_target: None,
+            busy_rows: HashSet::new(),
+            batch_pending: None,
+            deleting: false,
+            _subscriptions: subs,
+        }
     }
 
     fn toast(&self, cx: &mut Context<Self>, kind: ToastKind, msg: impl Into<String>) {
@@ -69,6 +84,10 @@ impl DownloadsView {
     }
 
     fn pause_resume(&mut self, id: &str, status: &str, is_folder: bool, cx: &mut Context<Self>) {
+        if !self.busy_rows.insert(id.to_string()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let id = id.to_string();
@@ -85,35 +104,47 @@ impl DownloadsView {
                 }).await
             };
             let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&id);
                 if let Err(e) = result { this.toast(cx, ToastKind::Error, e.message()); }
+                cx.notify();
             });
         }).detach();
     }
 
     fn open_delete(&mut self, id: &str, is_folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.delete_target = Some((id.to_string(), is_folder));
+        self.deleting = false;
         let view = cx.entity().clone();
-        let v2 = view.clone();
-        let v3 = view.clone();
-        window.open_dialog(cx, move |dialog: Dialog, _, _| {
-            let v4 = v2.clone();
-            let v_files = v3.clone();
+        let busy_view = view.clone();
+        window.open_dialog(cx, move |dialog: Dialog, _, cx| {
+            let busy = busy_view.read(cx).deleting;
+            let v_task = view.clone();
+            let v_files = view.clone();
+            let v_ok = view.clone();
             dialog.title("删除下载任务").width(px(460.))
                 .child("请选择删除方式:")
                 .footer(h_flex().gap_2().justify_end()
-                    .child(Button::new("dl-cancel").label("取消").on_click(|_, w, cx| w.close_dialog(cx)))
-                    .child(Button::new("dl-task").label("仅删除任务").on_click(move |_, _, cx| {
-                        v4.update(cx, |v, cx| v.confirm_delete(false, cx));
+                    .child(Button::new("dl-cancel").label("取消").disabled(busy).on_click(|_, w, cx| w.close_dialog(cx)))
+                    .child(Button::new("dl-task").label("仅删除任务").loading(busy).disabled(busy).on_click(move |_, _, cx| {
+                        v_task.update(cx, |v, cx| v.confirm_delete(false, cx));
                     }))
-                    .child(Button::new("dl-files").danger().label("删除任务和本地文件").on_click(move |_, _, cx| {
+                    .child(Button::new("dl-files").danger().label("删除任务和本地文件").loading(busy).disabled(busy).on_click(move |_, _, cx| {
                         v_files.update(cx, |v, cx| v.confirm_delete(true, cx));
                     })))
-                .on_ok({ let v = v2.clone(); move |_, _, cx| { v.update(cx, |v, cx| v.confirm_delete(false, cx)); true } })
+                .on_ok(move |_, _, cx| {
+                    v_ok.update(cx, |v, cx| v.confirm_delete(false, cx));
+                    false
+                })
         });
     }
 
     fn confirm_delete(&mut self, delete_files: bool, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
         let Some((id, is_folder)) = self.delete_target.clone() else { return };
+        self.deleting = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
@@ -127,6 +158,7 @@ impl DownloadsView {
             };
             let id = id.clone();
             let _ = this.update(cx, |this, cx| {
+                this.deleting = false;
                 let _ = this.window_handle.update(cx, |_, w, cx| w.close_all_dialogs(cx));
                 match result {
                     Ok(_) => {
@@ -141,15 +173,20 @@ impl DownloadsView {
                         });
                         cx.global::<Backend>().ws.request_snapshot();
                         this.toast(cx, ToastKind::Success, if delete_files { "任务和本地文件已删除" } else { "任务已删除" });
-                        cx.notify();
                     }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
 
     fn batch_op(&mut self, op: &'static str, cx: &mut Context<Self>) {
+        if self.batch_pending.is_some() {
+            return;
+        }
+        self.batch_pending = Some(op);
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
@@ -161,6 +198,7 @@ impl DownloadsView {
                 _ => { let a = api.clone(); api::call_api(&rt, move || async move { a.clear_failed_downloads().await.map(|_| ()) }).await }
             };
             let _ = this.update(cx, |this, cx| {
+                this.batch_pending = None;
                 match result {
                     Ok(_) => {
                         // 清除类操作后端不逐条发 deleted 事件,本地立即合并 + 快照兜底
@@ -177,10 +215,10 @@ impl DownloadsView {
                         });
                         cx.global::<Backend>().ws.request_snapshot();
                         this.toast(cx, ToastKind::Success, "操作完成");
-                        cx.notify();
                     }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
@@ -247,30 +285,7 @@ impl DownloadsView {
         };
 
         // ── 左:文件类型图标 ──
-        let tile: AnyElement = if is_folder {
-            div()
-                .size(px(44.))
-                .rounded(radius::LG)
-                .bg(p.folder_tile(false))
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .child(Icon::new(IconName::Folder).size(icon::LG).text_color(p.on_folder_tile))
-                .into_any_element()
-        } else {
-            let (icon, bg, fg) = design::file_visual(&name, p.is_dark);
-            div()
-                .size(px(44.))
-                .rounded(radius::LG)
-                .bg(bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .child(Icon::new(icon).size(icon::MD).text_color(fg))
-                .into_any_element()
-        };
+        let tile: AnyElement = file_icons::render_icon(&name, is_folder, 40.);
 
         // ── 中:名称 / 进度条 / 元信息 ──
         let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
@@ -340,17 +355,18 @@ impl DownloadsView {
         let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let can_open = !local_path.is_empty();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
+        let row_busy = self.busy_rows.contains(&id);
 
         if active || paused {
             let icon = if paused { IconName::Play } else { IconName::Pause };
             let id_p = id.clone();
             let status_p = status.clone();
-            actions = actions.child(circle_button(p, call("dl-pr"), icon, move |this, _, cx| {
+            actions = actions.child(circle_button_loading(p, call("dl-pr"), icon, row_busy, move |this, _, cx| {
                 this.pause_resume(&id_p, &status_p, is_folder, cx)
             }, cx));
         } else if failed {
             let id_r = id.clone();
-            actions = actions.child(circle_button(p, call("dl-retry"), IconName::RotateCw, move |this, _, cx| {
+            actions = actions.child(circle_button_loading(p, call("dl-retry"), IconName::RotateCw, row_busy, move |this, _, cx| {
                 this.pause_resume(&id_r, "paused", is_folder, cx)
             }, cx));
         }
@@ -433,6 +449,9 @@ impl Render for DownloadsView {
                 .child(util::format_speed(total_speed))
         });
 
+        let batch_pending = self.batch_pending;
+        let batch_busy = batch_pending.is_some();
+
         let header = h_flex()
             .h(px(68.))
             .px(space::XXL)
@@ -453,7 +472,8 @@ impl Render for DownloadsView {
                             .small()
                             .icon(IconName::Pause)
                             .label("全部暂停")
-                            .disabled(active_count == 0)
+                            .loading(batch_pending == Some("pause"))
+                            .disabled(active_count == 0 || batch_busy)
                             .on_click(cx.listener(|this, _, _, cx| this.batch_op("pause", cx))),
                     )
                     .child(
@@ -462,7 +482,8 @@ impl Render for DownloadsView {
                             .small()
                             .icon(IconName::Play)
                             .label("全部继续")
-                            .disabled(paused_count == 0)
+                            .loading(batch_pending == Some("resume"))
+                            .disabled(paused_count == 0 || batch_busy)
                             .on_click(cx.listener(|this, _, _, cx| this.batch_op("resume", cx))),
                     )
                     .child(
@@ -471,7 +492,8 @@ impl Render for DownloadsView {
                             .small()
                             .icon(IconName::CircleCheck)
                             .label("清除已完成")
-                            .disabled(completed_count == 0)
+                            .loading(batch_pending == Some("clear_completed"))
+                            .disabled(completed_count == 0 || batch_busy)
                             .on_click(cx.listener(|this, _, _, cx| this.batch_op("clear_completed", cx))),
                     )
                     .child(
@@ -480,7 +502,8 @@ impl Render for DownloadsView {
                             .small()
                             .icon(IconName::Trash)
                             .label("清除失败")
-                            .disabled(failed_count == 0)
+                            .loading(batch_pending == Some("clear_failed"))
+                            .disabled(failed_count == 0 || batch_busy)
                             .on_click(cx.listener(|this, _, _, cx| this.batch_op("clear_failed", cx))),
                     )
                     .child(
@@ -554,6 +577,8 @@ impl FolderDetail {
         let ws = cx.global::<Backend>().ws.clone();
         // 子任务事件带 group_id,后端只推给订阅了 `download:<gid>` 的连接
         ws.subscribe(vec![format!("download:{folder_id}")]);
+        // 订阅只覆盖后续增量事件;先请求一次快照,同步打开详情前已发生的状态变化
+        ws.request_snapshot();
         let sub = cx.subscribe(&hub, |_, _, ev, cx| {
             if matches!(ev, UiEvent::WsMessage(_) | UiEvent::AccountChanged { .. }) {
                 cx.notify();
@@ -598,10 +623,12 @@ impl Render for FolderDetail {
                 let rel = v_str(c, "relative_path");
                 if rel.is_empty() { crate::api::file::basename(&v_str(c, "remote_path")) } else { rel }
             };
+            let icon = file_icons::render_icon(&name, false, 26.);
             list = list.child(
                 v_flex().gap(space::SM).px(space::MD).py(space::SM).rounded(radius::MD).bg(p.card)
                     .child(
                         h_flex().gap(space::SM).items_center()
+                            .child(icon)
                             .child(div().flex_1().min_w_0().truncate().child(name))
                             .child(status_tag(&v_str(c, "status"), &p))
                             .child(div().text_size(font::XS).text_color(p.muted).child(util::format_size(total))),

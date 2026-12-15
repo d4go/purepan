@@ -100,14 +100,27 @@ impl Render for ShareDialog {
         }
         form = form
             .child(div().text_color(p.muted).child(format!("分享 {} 项", self.paths.len())))
-            .child(h_flex().gap_2().items_center().child("有效期").child(
+            .child(crate::design::form_row(
+                Some("有效期"),
                 RadioGroup::new("sh-period").children(PERIOD_LABELS)
                     .selected_index(Some(self.period))
                     .on_change(cx.listener(|this, idx, _, cx| { this.period = *idx; cx.notify(); })),
+                &p,
             ))
-            .child(h_flex().gap_2().items_center().child("提取码").child(Input::new(&self.pwd).large())
-                .child(Button::new("sh-random").small().label("随机").on_click(cx.listener(|this, _, window, cx| this.random_pwd(window, cx)))))
-            .child(h_flex().gap_2().justify_end()
+            .child(crate::design::form_row(
+                Some("提取码"),
+                Input::new(&self.pwd)
+                    .large()
+                    .w_full()
+                    .suffix(
+                        Button::new("sh-random")
+                            .small()
+                            .label("随机")
+                            .on_click(cx.listener(|this, _, window, cx| this.random_pwd(window, cx))),
+                    ),
+                &p,
+            ))
+            .child(h_flex().w_full().gap_2().justify_end()
                 .child(Button::new("sh-cancel").label("取消").on_click(|_, w, cx| w.close_dialog(cx)))
                 .child(Button::new("sh-create").primary().loading(self.creating).label("创建分享").on_click(cx.listener(|this, _, _, cx| this.create(cx)))));
         form

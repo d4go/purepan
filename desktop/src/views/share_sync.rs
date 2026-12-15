@@ -1,13 +1,15 @@
 //! 分享同步页:总览头部 + 三段式订阅卡片(同步图标、状态胶囊、链接与目标路径、操作),
 //! 新建订阅 / 立即同步 / 恢复 / 启停 / 运行历史 / 删除。
 
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, AppContext as _, Context, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
@@ -20,7 +22,7 @@ use crate::api::share_sync::{RunRecord, ShareSubscription};
 use crate::api::{self};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::task_ui::{
-    circle_button, empty_state, sep_dot, soft_pill, task_card,
+    circle_button_loading, empty_state, sep_dot, soft_pill, task_card,
 };
 use crate::components::toast;
 use crate::design::{self, Palette, font, icon, radius, space};
@@ -45,6 +47,9 @@ pub struct ShareSyncView {
     pwd_input: Entity<InputState>,
     path_input: Entity<InputState>,
     window_handle: AnyWindowHandle,
+    busy_rows: HashSet<String>,
+    creating: bool,
+    refreshing: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,7 +66,18 @@ impl ShareSyncView {
         let sub = cx.subscribe(&hub, |this, _, ev, cx| {
             if matches!(ev, UiEvent::WsMessage(_) | UiEvent::AccountChanged { .. }) { this.refresh(cx); }
         });
-        let mut v = Self { subs: Vec::new(), name_input, url_input, pwd_input, path_input, window_handle: window.window_handle(), _subscriptions: vec![sub] };
+        let mut v = Self {
+            subs: Vec::new(),
+            name_input,
+            url_input,
+            pwd_input,
+            path_input,
+            window_handle: window.window_handle(),
+            busy_rows: HashSet::new(),
+            creating: false,
+            refreshing: false,
+            _subscriptions: vec![sub],
+        };
         v.refresh(cx);
         v
     }
@@ -73,12 +89,21 @@ impl ShareSyncView {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.list_subscriptions().await }).await;
-            let _ = this.update(cx, |this, cx| { if let Ok(s) = r { this.subs = s; } cx.notify(); });
+            let _ = this.update(cx, |this, cx| {
+                this.refreshing = false;
+                if let Ok(s) = r { this.subs = s; }
+                cx.notify();
+            });
         }).detach();
     }
 
@@ -88,22 +113,29 @@ impl ShareSyncView {
         let url = self.url_input.clone();
         let pwd = self.pwd_input.clone();
         let path = self.path_input.clone();
-        let v2 = view.clone();
-        window.open_dialog(cx, move |d: Dialog, _, _| {
-            let v3 = v2.clone();
+        let busy_view = view.clone();
+        window.open_dialog(cx, move |d: Dialog, _, cx| {
+            let busy = busy_view.read(cx).creating;
+            let p = design::palette(cx);
+            let v3 = view.clone();
+            let v_ok = view.clone();
             d.title("新建分享订阅").width(px(520.))
-                .child(v_flex().gap_3()
-                    .child(h_flex().gap_2().items_center().child("名称").child(Input::new(&name).large()))
-                    .child(h_flex().gap_2().items_center().child("分享链接").child(Input::new(&url).large()))
-                    .child(h_flex().gap_2().items_center().child("提取码").child(Input::new(&pwd).large()))
-                    .child(h_flex().gap_2().items_center().child("网盘目录").child(Input::new(&path).large())))
+                .child(v_flex().w_full().gap_3()
+                    .child(design::form_row(Some("名称"), Input::new(&name).large().w_full(), &p))
+                    .child(design::form_row(Some("分享链接"), Input::new(&url).large().w_full(), &p))
+                    .child(design::form_row(Some("提取码"), Input::new(&pwd).large().w_full(), &p))
+                    .child(design::form_row(Some("网盘目录"), Input::new(&path).large().w_full(), &p)))
                 .footer(h_flex().gap_2().justify_end()
-                    .child(Button::new("ss-cancel").label("取消").on_click(|_, w, cx| w.close_dialog(cx)))
-                    .child(Button::new("ss-create").primary().label("创建").on_click(move |_, window, cx| { v3.update(cx, |this, cx| this.create(window, cx)); })))
+                    .child(Button::new("ss-cancel").label("取消").disabled(busy).on_click(|_, w, cx| w.close_dialog(cx)))
+                    .child(Button::new("ss-create").primary().label("创建").loading(busy).disabled(busy).on_click(move |_, window, cx| { v3.update(cx, |this, cx| this.create(window, cx)); })))
+                .on_ok(move |_, window, cx| { v_ok.update(cx, |this, cx| this.create(window, cx)); false })
         });
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating {
+            return;
+        }
         let name = self.name_input.read(cx).value().trim().to_string();
         let (url, password) = util::share_form_values(
             &self.url_input.read(cx).value(),
@@ -116,6 +148,8 @@ impl ShareSyncView {
             "password": password,
             "targets": [{ "kind": "netdisk", "remote_path": if path.is_empty() { "/".to_string() } else { path } }],
         });
+        self.creating = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let wh = self.window_handle;
@@ -123,15 +157,22 @@ impl ShareSyncView {
             let (a, body2) = (api.clone(), body.clone());
             let r = api::call_api(&rt, move || async move { a.create_subscription(body2).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.creating = false;
                 match r {
                     Ok(_) => { let _ = wh.update(cx, |_, w, cx| w.close_all_dialogs(cx)); this.toast(cx, ToastKind::Success, "订阅已创建"); this.refresh(cx); }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
 
     fn act(&mut self, id: &str, op: &'static str, cx: &mut Context<Self>) {
+        let key = format!("{op}:{id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let id = id.to_string();
@@ -145,34 +186,48 @@ impl ShareSyncView {
                 _ => api::call_api(&rt, move || async move { a.delete_subscription(&i).await.map(|_| ()) }).await,
             };
             let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
                 match r { Ok(_) => { this.toast(cx, ToastKind::Success, "操作完成"); this.refresh(cx); } Err(e) => this.toast(cx, ToastKind::Error, e.message()) }
+                cx.notify();
             });
         }).detach();
     }
 
     fn open_runs(&mut self, id: &str, cx: &mut Context<Self>) {
+        let key = format!("runs:{id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let id = id.to_string();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let wh = self.window_handle;
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let (a, i) = (api.clone(), id.clone());
             let r = api::call_api(&rt, move || async move { a.list_runs(&i, 1).await }).await;
-            if let Ok(runs) = r {
-                let _ = wh.update(cx, |_, window, cx| {
-                    window.open_dialog(cx, move |d: Dialog, _, cx| {
-                        let palette = design::palette(cx);
-                        let mut list = v_flex().max_h(px(400.)).overflow_y_scrollbar();
-                        if runs.is_empty() {
-                            list = list.child(div().py_4().text_center().text_color(palette.muted).child("暂无运行记录"));
-                        }
-                        for run in &runs {
-                            list = list.child(run_row(run, &palette));
-                        }
-                        d.title("运行历史").width(px(600.)).child(list)
-                    });
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
+                match r {
+                    Ok(runs) => {
+                        let _ = wh.update(cx, |_, window, cx| {
+                            window.open_dialog(cx, move |d: Dialog, _, cx| {
+                                let palette = design::palette(cx);
+                                let mut list = v_flex().max_h(px(400.)).overflow_y_scrollbar();
+                                if runs.is_empty() {
+                                    list = list.child(div().py_4().text_center().text_color(palette.muted).child("暂无运行记录"));
+                                }
+                                for run in &runs {
+                                    list = list.child(run_row(run, &palette));
+                                }
+                                d.title("运行历史").width(px(600.)).child(list)
+                            });
+                        });
+                    }
+                    Err(e) => this.toast(cx, ToastKind::Error, e.message()),
+                }
+                cx.notify();
+            });
         }).detach();
     }
 
@@ -233,27 +288,29 @@ impl ShareSyncView {
         // 右:同步 / 恢复 / 启停 / 历史 / 删除
         let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
+        let busy = |op: &str| self.busy_rows.contains(&format!("{op}:{id}"));
         let id_trigger = id.clone();
-        actions = actions.child(circle_button(p, call("ss-trigger"), IconName::RefreshCw, move |this, _, cx| {
+        actions = actions.child(circle_button_loading(p, call("ss-trigger"), IconName::RefreshCw, busy("trigger"), move |this, _, cx| {
             this.act(&id_trigger, "trigger", cx)
         }, cx));
         if link_invalid {
             let id_resume = id.clone();
-            actions = actions.child(circle_button(p, call("ss-resume"), IconName::RotateCw, move |this, _, cx| {
+            actions = actions.child(circle_button_loading(p, call("ss-resume"), IconName::RotateCw, busy("resume"), move |this, _, cx| {
                 this.act(&id_resume, "resume", cx)
             }, cx));
         }
         let id_toggle = id.clone();
         let next_op = if enabled { "disable" } else { "enable" };
-        actions = actions.child(circle_button(p, call("ss-toggle"), if enabled { IconName::CirclePause } else { IconName::CirclePlay }, move |this, _, cx| {
+        let toggle_busy = busy(next_op);
+        actions = actions.child(circle_button_loading(p, call("ss-toggle"), if enabled { IconName::CirclePause } else { IconName::CirclePlay }, toggle_busy, move |this, _, cx| {
             this.act(&id_toggle, next_op, cx)
         }, cx));
         let id_runs = id.clone();
-        actions = actions.child(circle_button(p, call("ss-runs"), IconName::ListTree, move |this, _, cx| {
+        actions = actions.child(circle_button_loading(p, call("ss-runs"), IconName::ListTree, busy("runs"), move |this, _, cx| {
             this.open_runs(&id_runs, cx)
         }, cx));
         let id_del = id.clone();
-        actions = actions.child(circle_button(p, call("ss-del"), IconName::Trash, move |this, _, cx| {
+        actions = actions.child(circle_button_loading(p, call("ss-del"), IconName::Trash, busy("delete"), move |this, _, cx| {
             this.act(&id_del, "delete", cx)
         }, cx));
 
@@ -313,6 +370,8 @@ impl Render for ShareSyncView {
                     .ghost()
                     .small()
                     .icon(IconName::RefreshCw)
+                    .loading(self.refreshing)
+                    .disabled(self.refreshing)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
 
@@ -328,7 +387,9 @@ impl Render for ShareSyncView {
             .child(header_right)
             .into_any_element();
 
-        let body: AnyElement = if self.subs.is_empty() {
+        let body: AnyElement = if self.subs.is_empty() && self.refreshing {
+            crate::components::file_browser::loading_state(&p, "正在加载分享订阅…")
+        } else if self.subs.is_empty() {
             empty_state(
                 &p,
                 IconName::FolderSync,

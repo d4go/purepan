@@ -6609,8 +6609,19 @@ impl DownloadManager {
             //    协程内部的 `slot_pool.release_fixed_slot(task_id)` 也因为 Paused 短路
             //    return 而不会执行；即便它执行（理论上其它路径也调用了同函数），
             //    在我们这里释放过后是 no-op（owner=task_id 的 slot 已 free），无重复副作用。
-            let (slot_id, is_borrowed_slot, uses_folder_fixed_slot, was_active) = {
+            let (
+                slot_id,
+                is_borrowed_slot,
+                uses_folder_fixed_slot,
+                was_active,
+                old_status,
+                is_backup,
+                task_owner_uid_raw,
+            ) = {
                 let mut task = task_arc.lock().await;
+                let old_status = format!("{:?}", task.status).to_lowercase();
+                let is_backup = task.is_backup;
+                let task_owner_uid_raw = task.owner_uid.raw();
                 let was_decrypting = task.status == TaskStatus::Decrypting;
                 // 🔥 收尾窗口也要作废在飞的收尾/解密协程：所有分片下完后调度器已
                 //   spawn 收尾协程（先 rename 再 mark_decrypting），从 spawn 到
@@ -6680,7 +6691,15 @@ impl DownloadManager {
                         task_id
                     );
                 }
-                (snapshot.0, snapshot.1, snapshot.2, active)
+                (
+                    snapshot.0,
+                    snapshot.1,
+                    snapshot.2,
+                    active,
+                    old_status,
+                    is_backup,
+                    task_owner_uid_raw,
+                )
             };
 
             // 🔥 释放槽位：调统一接口 release_task_slot_by_kind，按 kind 路由
@@ -6708,6 +6727,24 @@ impl DownloadManager {
                     is_borrowed_slot,
                     uses_folder_fixed_slot,
                 )
+                    .await;
+                self.dec_active();
+                self.publish_event(DownloadEvent::StatusChanged {
+                    task_id: task_id.clone(),
+                    old_status,
+                    new_status: "paused".to_string(),
+                    group_id: Some(group_id.to_string()),
+                    is_backup,
+                    error: None,
+                    owner_uid: Some(task_owner_uid_raw),
+                })
+                    .await;
+                self.publish_event(DownloadEvent::Paused {
+                    task_id: task_id.clone(),
+                    group_id: Some(group_id.to_string()),
+                    is_backup,
+                    owner_uid: Some(task_owner_uid_raw),
+                })
                     .await;
             }
         }
@@ -7296,6 +7333,47 @@ mod tests {
         assert_eq!(
             manager.lookup_aggregate_outcome("does_not_exist").await,
             DownloadAggregateOutcome::NotFound,
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cancel_tasks_by_group_marks_paused_and_notifies_subscribers() {
+        let temp_dir = TempDir::new().unwrap();
+        let manager = DownloadManager::new(
+            create_mock_user_auth(),
+            temp_dir.path().to_path_buf(),
+        )
+        .await
+        .unwrap();
+        let ws = Arc::new(WebSocketManager::new());
+        let _receiver = ws.register("conn-1".to_string());
+        ws.subscribe("conn-1", vec!["download:group-1".to_string()]);
+        manager.set_ws_manager(ws.clone()).await;
+
+        let mut task = DownloadTask::new(
+            1,
+            "/remote/a.bin".to_string(),
+            temp_dir.path().join("a.bin"),
+            1024,
+            crate::auth::Uid::new(123456789),
+        );
+        task.group_id = Some("group-1".to_string());
+        task.status = TaskStatus::Downloading;
+        let task_id = task.id.clone();
+        manager
+            .tasks
+            .write()
+            .await
+            .insert(task_id.clone(), Arc::new(Mutex::new(task)));
+
+        manager.cancel_tasks_by_group("group-1").await;
+
+        let task = manager.get_task(&task_id).await.unwrap();
+        assert_eq!(task.status, TaskStatus::Paused);
+        assert_eq!(
+            ws.get_pending_events_count("conn-1"),
+            2,
+            "暂停文件夹子任务应推送 status_changed 与 paused 事件",
         );
     }
 }

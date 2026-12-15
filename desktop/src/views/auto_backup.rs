@@ -1,6 +1,8 @@
 //! 自动备份页:总览头部 + 三段式配置卡片(方向图标、状态胶囊、路径、操作),
 //! 新建 / 手动备份 / 启停 / 详情(逐文件重试) / 删除。
 
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
@@ -9,7 +11,7 @@ use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, AppContext as _, Context, Entity, Hsla, InteractiveElement as _,
@@ -21,7 +23,7 @@ use crate::api::autobackup::{BackupConfig, BackupFileTask, BackupTask};
 use crate::api::{self};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::task_ui::{
-    circle_button, empty_state, soft_pill, status_tag, task_card,
+    circle_button, circle_button_loading, empty_state, soft_pill, status_tag, task_card,
 };
 use crate::components::toast;
 use crate::design::{self, Palette, font, icon, radius, space};
@@ -60,6 +62,9 @@ pub struct AutoBackupView {
     direction: usize,
     encrypt: bool,
     window_handle: AnyWindowHandle,
+    busy_rows: HashSet<String>,
+    creating: bool,
+    refreshing: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -75,7 +80,19 @@ impl AutoBackupView {
         let sub = cx.subscribe(&hub, |this, _, ev, cx| {
             if matches!(ev, UiEvent::WsMessage(_) | UiEvent::AccountChanged { .. }) { this.refresh(cx); }
         });
-        let mut v = Self { configs: Vec::new(), name_input, local_input, remote_input, direction: 0, encrypt: false, window_handle: window.window_handle(), _subscriptions: vec![sub] };
+        let mut v = Self {
+            configs: Vec::new(),
+            name_input,
+            local_input,
+            remote_input,
+            direction: 0,
+            encrypt: false,
+            window_handle: window.window_handle(),
+            busy_rows: HashSet::new(),
+            creating: false,
+            refreshing: false,
+            _subscriptions: vec![sub],
+        };
         v.refresh(cx);
         v
     }
@@ -87,12 +104,18 @@ impl AutoBackupView {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.list_backup_configs().await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.refreshing = false;
                 if let Ok(c) = r { this.configs = c; }
                 cx.notify();
             });
@@ -106,30 +129,40 @@ impl AutoBackupView {
         let remote = self.remote_input.clone();
         let dir = self.direction;
         let enc = self.encrypt;
-        let v2 = view.clone();
-        let v3 = view.clone();
-        let v4 = view.clone();
-        window.open_dialog(cx, move |d: Dialog, _, _| {
-            let v5 = v2.clone();
-            let v6 = v3.clone();
-            let v7 = v4.clone();
+        let busy_view = view.clone();
+        window.open_dialog(cx, move |d: Dialog, _, cx| {
+            let busy = busy_view.read(cx).creating;
+            let p = design::palette(cx);
+            let v5 = view.clone();
+            let v6 = view.clone();
+            let v7 = view.clone();
             d.title("新建备份配置").width(px(520.))
-                .child(v_flex().gap_3()
-                    .child(h_flex().gap_2().items_center().child("名称").child(Input::new(&name).large()))
-                    .child(h_flex().gap_2().items_center().child("本地目录").child(Input::new(&local).large()))
-                    .child(h_flex().gap_2().items_center().child("网盘目录").child(Input::new(&remote).large()))
-                    .child(h_flex().gap_2().items_center().child("方向").child(
+                .child(v_flex().w_full().gap_3()
+                    .child(design::form_row(Some("名称"), Input::new(&name).large().w_full(), &p))
+                    .child(design::form_row(Some("本地目录"), Input::new(&local).large().w_full(), &p))
+                    .child(design::form_row(Some("网盘目录"), Input::new(&remote).large().w_full(), &p))
+                    .child(design::form_row(
+                        Some("方向"),
                         RadioGroup::new("ab-dir").children(DIR_LABELS).selected_index(Some(dir))
-                            .on_change(move |i, _, cx| { v5.update(cx, |this, cx| { this.direction = *i; cx.notify(); }); })))
-                    .child(Switch::new("ab-enc").label("启用加密").checked(enc)
-                        .on_change(move |c, _, cx| { v6.update(cx, |this, cx| { this.encrypt = *c; cx.notify(); }); })))
+                            .on_change(move |i, _, cx| { v5.update(cx, |this, cx| { this.direction = *i; cx.notify(); }); }),
+                        &p,
+                    ))
+                    .child(design::form_row(
+                        None,
+                        Switch::new("ab-enc").label("启用加密").checked(enc)
+                            .on_change(move |c, _, cx| { v6.update(cx, |this, cx| { this.encrypt = *c; cx.notify(); }); }),
+                        &p,
+                    )))
                 .footer(h_flex().gap_2().justify_end()
-                    .child(Button::new("ab-cancel").label("取消").on_click(|_, w, cx| w.close_dialog(cx)))
-                    .child(Button::new("ab-create").primary().label("创建").on_click(move |_, window, cx| { v7.update(cx, |this, cx| this.create(window, cx)); })))
+                    .child(Button::new("ab-cancel").label("取消").disabled(busy).on_click(|_, w, cx| w.close_dialog(cx)))
+                    .child(Button::new("ab-create").primary().label("创建").loading(busy).disabled(busy).on_click(move |_, window, cx| { v7.update(cx, |this, cx| this.create(window, cx)); })))
         });
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating {
+            return;
+        }
         let name = self.name_input.read(cx).value().trim().to_string();
         let local = self.local_input.read(cx).value().trim().to_string();
         let remote = self.remote_input.read(cx).value().trim().to_string();
@@ -138,6 +171,8 @@ impl AutoBackupView {
             "name": name, "local_path": local, "remote_path": remote,
             "direction": DIRS[self.direction], "encrypt_enabled": self.encrypt,
         });
+        self.creating = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let wh = self.window_handle;
@@ -145,15 +180,22 @@ impl AutoBackupView {
             let (a, body2) = (api.clone(), body.clone());
             let r = api::call_api(&rt, move || async move { a.create_backup_config(body2).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.creating = false;
                 match r {
                     Ok(_) => { let _ = wh.update(cx, |_, w, cx| w.close_all_dialogs(cx)); this.toast(cx, ToastKind::Success, "配置已创建"); this.refresh(cx); }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
 
     fn trigger(&mut self, id: &str, cx: &mut Context<Self>) {
+        let key = format!("trigger:{id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let id = id.to_string();
@@ -161,12 +203,19 @@ impl AutoBackupView {
             let (a, i) = (api.clone(), id.clone());
             let r = api::call_api(&rt, move || async move { a.trigger_backup(&i).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
                 match r { Ok(_) => this.toast(cx, ToastKind::Success, "已触发备份"), Err(e) => this.toast(cx, ToastKind::Error, e.message()) }
+                cx.notify();
             });
         }).detach();
     }
 
     fn toggle_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        let key = format!("toggle:{id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let id = id.to_string();
@@ -177,18 +226,31 @@ impl AutoBackupView {
             } else {
                 api::call_api(&rt, move || async move { a.enable_backup_config(&i).await }).await
             };
-            let _ = this.update(cx, |this, cx| { if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); } });
+            let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
+                if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); }
+                cx.notify();
+            });
         }).detach();
     }
 
     fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        let key = format!("delete:{id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
             let (a, i) = (api.clone(), id.clone());
             let r = api::call_api(&rt, move || async move { a.delete_backup_config(&i).await }).await;
-            let _ = this.update(cx, |this, cx| { if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); } });
+            let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
+                if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); }
+                cx.notify();
+            });
         }).detach();
     }
 
@@ -253,12 +315,13 @@ impl AutoBackupView {
 
         let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
+        let busy = |op: &str| self.busy_rows.contains(&format!("{op}:{id}"));
         let id_trigger = id.clone();
-        actions = actions.child(circle_button(p, call("ab-trigger"), IconName::Play, move |this, _, cx| {
+        actions = actions.child(circle_button_loading(p, call("ab-trigger"), IconName::Play, busy("trigger"), move |this, _, cx| {
             this.trigger(&id_trigger, cx)
         }, cx));
         let id_toggle = id.clone();
-        actions = actions.child(circle_button(p, call("ab-toggle"), if enabled { IconName::CirclePause } else { IconName::CirclePlay }, move |this, _, cx| {
+        actions = actions.child(circle_button_loading(p, call("ab-toggle"), if enabled { IconName::CirclePause } else { IconName::CirclePlay }, busy("toggle"), move |this, _, cx| {
             this.toggle_enabled(&id_toggle, enabled, cx)
         }, cx));
         let id_detail = id.clone();
@@ -266,7 +329,7 @@ impl AutoBackupView {
             this.open_detail(&id_detail, window, cx)
         }, cx));
         let id_del = id.clone();
-        actions = actions.child(circle_button(p, call("ab-del"), IconName::Trash, move |this, _, cx| {
+        actions = actions.child(circle_button_loading(p, call("ab-del"), IconName::Trash, busy("delete"), move |this, _, cx| {
             this.delete(&id_del, cx)
         }, cx));
 
@@ -313,12 +376,16 @@ impl Render for AutoBackupView {
                             .ghost()
                             .small()
                             .icon(IconName::RefreshCw)
+                            .loading(self.refreshing)
+                            .disabled(self.refreshing)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
             .into_any_element();
 
-        let body: AnyElement = if self.configs.is_empty() {
+        let body: AnyElement = if self.configs.is_empty() && self.refreshing {
+            crate::components::file_browser::loading_state(&p, "正在加载备份配置…")
+        } else if self.configs.is_empty() {
             empty_state(
                 &p,
                 IconName::RefreshCw,
@@ -365,16 +432,32 @@ struct BackupDetail {
     tasks: Vec<BackupTask>,
     file_tasks: Vec<BackupFileTask>,
     selected_task: Option<String>,
+    loading_tasks: bool,
+    loading_files: bool,
+    retrying: HashSet<String>,
 }
 
 impl BackupDetail {
     fn new(config_id: String, cx: &mut Context<Self>) -> Self {
-        let mut d = Self { config_id, tasks: Vec::new(), file_tasks: Vec::new(), selected_task: None };
+        let mut d = Self {
+            config_id,
+            tasks: Vec::new(),
+            file_tasks: Vec::new(),
+            selected_task: None,
+            loading_tasks: false,
+            loading_files: false,
+            retrying: HashSet::new(),
+        };
         d.load_tasks(cx);
         d
     }
 
     fn load_tasks(&mut self, cx: &mut Context<Self>) {
+        if self.loading_tasks {
+            return;
+        }
+        self.loading_tasks = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let cid = self.config_id.clone();
@@ -382,6 +465,7 @@ impl BackupDetail {
             let (a, c) = (api.clone(), cid.clone());
             let r = api::call_api(&rt, move || async move { a.list_backup_tasks(&c, 1).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.loading_tasks = false;
                 if let Ok(resp) = r {
                     this.tasks = resp.tasks;
                     if let Some(first) = this.tasks.first() {
@@ -396,12 +480,15 @@ impl BackupDetail {
     }
 
     fn load_files(&mut self, task_id: String, cx: &mut Context<Self>) {
+        self.loading_files = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let (a, t) = (api.clone(), task_id.clone());
             let r = api::call_api(&rt, move || async move { a.list_file_tasks(&t, 1).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.loading_files = false;
                 if let Ok(resp) = r { this.file_tasks = resp.file_tasks; }
                 cx.notify();
             });
@@ -410,13 +497,22 @@ impl BackupDetail {
 
     fn retry(&mut self, file_id: &str, cx: &mut Context<Self>) {
         let Some(tid) = self.selected_task.clone() else { return };
+        if !self.retrying.insert(file_id.to_string()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let fid = file_id.to_string();
+        let fid_key = file_id.to_string();
         cx.spawn(async move |this, cx| {
             let (a, t, f) = (api.clone(), tid.clone(), fid.clone());
             let _ = api::call_api(&rt, move || async move { a.retry_file_task(&t, &f).await }).await;
-            let _ = this.update(cx, |this, cx| { this.load_files(tid.clone(), cx); });
+            let _ = this.update(cx, |this, cx| {
+                this.retrying.remove(&fid_key);
+                this.load_files(tid.clone(), cx);
+                cx.notify();
+            });
         }).detach();
     }
 }
@@ -424,7 +520,14 @@ impl BackupDetail {
 impl Render for BackupDetail {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = design::palette(cx);
-        let mut tasks_sel = h_flex().gap(space::SM).overflow_x_scrollbar();
+        let mut tasks_sel = h_flex().gap(space::SM).overflow_x_scrollbar().items_center();
+        if self.loading_tasks {
+            tasks_sel = tasks_sel.child(
+                h_flex().gap(space::SM).items_center().child(
+                    gpui_kit::component::spinner::Spinner::new().with_size(px(14.)).color(p.primary),
+                ).child(div().text_size(font::XS).text_color(p.muted).child("加载中…")),
+            );
+        }
         for t in &self.tasks {
             let tid = t.id.clone();
             let selected = self.selected_task.as_deref() == Some(t.id.as_str());
@@ -437,7 +540,13 @@ impl Render for BackupDetail {
             );
         }
         let mut files = v_flex().max_h(px(360.)).overflow_y_scrollbar();
-        if self.file_tasks.is_empty() {
+        if self.loading_files {
+            files = files.child(
+                h_flex().gap(space::SM).items_center().justify_center().py_4()
+                    .child(gpui_kit::component::spinner::Spinner::new().with_size(px(16.)).color(p.primary))
+                    .child(div().text_size(font::XS).text_color(p.muted).child("加载中…")),
+            );
+        } else if self.file_tasks.is_empty() {
             files = files.child(div().py_4().text_center().text_color(p.muted).child("暂无文件任务"));
         }
         for f in &self.file_tasks {
@@ -446,16 +555,18 @@ impl Render for BackupDetail {
             let name = crate::api::file::basename(&f.remote_path);
             let failed = status == "failed";
             let failed_retry = failed;
+            let retrying = self.retrying.contains(&f.id);
             files = files.child(
                 h_flex().gap(space::SM).items_center().px(space::MD).py(space::SM)
                     .border_b_1().border_color(p.border)
                     .child(div().flex_1().truncate().child(name))
                     .child(status_tag(&status, &p))
                     .child(div().text_size(font::XS).text_color(p.muted).child(util::format_size(f.file_size)))
-                    .when(failed_retry, |this| this.child(circle_button(
+                    .when(failed_retry, |this| this.child(circle_button_loading(
                         &p,
                         gpui_kit::SharedString::from(format!("bd-retry-{}", f.id)),
                         IconName::RotateCw,
+                        retrying,
                         move |this, _, cx| this.retry(&fid, cx),
                         cx,
                     ))),

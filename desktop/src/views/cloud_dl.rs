@@ -1,6 +1,8 @@
 //! 离线下载页:总览头部 + 三段式任务卡片(类型图标、进度、元信息、操作),
 //! 新建(磁力/HTTP)/取消/删除/清空。
 
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
@@ -8,7 +10,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, AppContext as _, Context, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
@@ -17,9 +19,12 @@ use gpui_kit::{
 use crate::api::cloud_dl::{AddTaskRequest, CloudDlTaskInfo};
 use crate::api::{self};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
-use crate::components::task_ui::{circle_button, empty_state, progress_bar, sep_dot, soft_pill, status_tag, task_card};
-use crate::components::toast;
-use crate::design::{self, Palette, font, icon, radius, space};
+use crate::components::task_ui::{
+    circle_button_loading, empty_state, progress_bar, sep_dot, soft_pill, status_tag, task_card,
+};
+use crate::components::{file_browser, toast};
+use crate::design::{self, Palette, font, space};
+use crate::file_icons;
 use crate::state::Backend;
 use crate::util;
 
@@ -46,6 +51,10 @@ pub struct CloudDlView {
     save_input: Entity<InputState>,
     auto_download: bool,
     window_handle: AnyWindowHandle,
+    busy_rows: HashSet<u64>,
+    adding: bool,
+    clearing: bool,
+    refreshing: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -60,7 +69,18 @@ impl CloudDlView {
         let sub = cx.subscribe(&hub, |this, _, ev, cx| {
             if matches!(ev, UiEvent::WsMessage(_) | UiEvent::AccountChanged { .. }) { this.refresh(cx); }
         });
-        let mut v = Self { tasks: Vec::new(), url_input, save_input, auto_download: false, window_handle: window.window_handle(), _subscriptions: vec![sub] };
+        let mut v = Self {
+            tasks: Vec::new(),
+            url_input,
+            save_input,
+            auto_download: false,
+            window_handle: window.window_handle(),
+            busy_rows: HashSet::new(),
+            adding: false,
+            clearing: false,
+            refreshing: false,
+            _subscriptions: vec![sub],
+        };
         v.refresh(cx);
         v
     }
@@ -72,12 +92,18 @@ impl CloudDlView {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.cloud_dl_list().await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.refreshing = false;
                 if let Ok(data) = r { this.tasks = data.tasks; }
                 cx.notify();
             });
@@ -89,22 +115,34 @@ impl CloudDlView {
         let url = self.url_input.clone();
         let save = self.save_input.clone();
         let auto_dl = self.auto_download;
-        let v2 = view.clone();
-        window.open_dialog(cx, move |d: Dialog, _, _| {
-            let v4 = v2.clone();
+        let busy_view = view.clone();
+        window.open_dialog(cx, move |d: Dialog, _, cx| {
+            let busy = busy_view.read(cx).adding;
+            let p = design::palette(cx);
+            let v4 = view.clone();
+            let v_add = view.clone();
             d.title("新建离线下载").width(px(500.))
-                .child(v_flex().gap_3()
-                    .child(h_flex().gap_2().items_center().child("链接").child(Input::new(&url).large()))
-                    .child(h_flex().gap_2().items_center().child("保存路径").child(Input::new(&save).large()))
-                    .child(Switch::new("cd-auto").label("完成后自动下载到本地").checked(auto_dl)
-                        .on_change(move |c, _, cx| { v4.update(cx, |this, cx| { this.auto_download = *c; cx.notify(); }); })))
+                .child(v_flex().w_full().gap_3()
+                    .child(design::form_row(Some("链接"), Input::new(&url).large().w_full(), &p))
+                    .child(design::form_row(Some("保存路径"), Input::new(&save).large().w_full(), &p))
+                    .child(design::form_row(
+                        None,
+                        Switch::new("cd-auto").label("完成后自动下载到本地").checked(auto_dl)
+                            .on_change(move |c, _, cx| { v4.update(cx, |this, cx| { this.auto_download = *c; cx.notify(); }); }),
+                        &p,
+                    )))
                 .footer(h_flex().gap_2().justify_end()
-                    .child(Button::new("cd-cancel").label("取消").on_click(|_, w, cx| w.close_dialog(cx)))
-                    .child(Button::new("cd-add").primary().label("添加").on_click({ let v = v2.clone(); move |_, window, cx| { v.update(cx, |this, cx| this.add_task(window, cx)); } })))
+                    .child(Button::new("cd-cancel").label("取消").disabled(busy).on_click(|_, w, cx| w.close_dialog(cx)))
+                    .child(Button::new("cd-add").primary().label("添加").loading(busy).disabled(busy).on_click(move |_, window, cx| {
+                        v_add.update(cx, |this, cx| this.add_task(window, cx));
+                    })))
         });
     }
 
     fn add_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.adding {
+            return;
+        }
         let url = self.url_input.read(cx).value().trim().to_string();
         if url.is_empty() { toast::show(window, cx, ToastKind::Warning, "请输入链接"); return; }
         let save = self.save_input.read(cx).value().trim().to_string();
@@ -115,6 +153,8 @@ impl CloudDlView {
             local_download_path: None,
             ask_download_path: None,
         };
+        self.adding = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let wh = self.window_handle;
@@ -122,6 +162,7 @@ impl CloudDlView {
             let (a, r) = (api.clone(), req.clone());
             let res = api::call_api(&rt, move || async move { a.cloud_dl_add(&r).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.adding = false;
                 match res {
                     Ok(_) => {
                         let _ = wh.update(cx, |_, w, cx| w.close_all_dialogs(cx));
@@ -130,37 +171,63 @@ impl CloudDlView {
                     }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
 
     fn cancel(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.busy_rows.insert(id) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.cloud_dl_cancel(id).await }).await;
-            let _ = this.update(cx, |this, cx| { if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); } });
+            let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&id);
+                if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); }
+                cx.notify();
+            });
         }).detach();
     }
 
     fn delete(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.busy_rows.insert(id) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.cloud_dl_delete(id).await }).await;
-            let _ = this.update(cx, |this, cx| { if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); } });
+            let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&id);
+                if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); }
+                cx.notify();
+            });
         }).detach();
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.clearing {
+            return;
+        }
+        self.clearing = true;
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.cloud_dl_clear().await }).await;
-            let _ = this.update(cx, |this, cx| { if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); } });
+            let _ = this.update(cx, |this, cx| {
+                this.clearing = false;
+                if let Err(e) = r { this.toast(cx, ToastKind::Error, e.message()); } else { this.refresh(cx); }
+                cx.notify();
+            });
         }).detach();
     }
 
@@ -172,17 +239,7 @@ impl CloudDlView {
         let pct = if total > 0 { (done as f64 / total as f64) as f32 } else { 0.0 };
         let completed = t.status == 3;
 
-        let (icon, bg, fg) = design::file_visual(&t.task_name, p.is_dark);
-        let tile = div()
-            .size(px(44.))
-            .rounded(radius::LG)
-            .bg(bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .child(Icon::new(icon).size(icon::MD).text_color(fg))
-            .into_any_element();
+        let tile = file_icons::render_icon(&t.task_name, false, 40.);
 
         let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
         title = title.child(
@@ -225,19 +282,22 @@ impl CloudDlView {
         mid = mid.child(meta);
 
         let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
+        let row_busy = self.busy_rows.contains(&id);
         if is_cancellable(t.status) {
-            actions = actions.child(circle_button(
+            actions = actions.child(circle_button_loading(
                 p,
                 gpui_kit::SharedString::from(format!("cd-cancel:{id}")),
                 IconName::CircleStop,
+                row_busy,
                 move |this, _, cx| this.cancel(id, cx),
                 cx,
             ));
         }
-        actions = actions.child(circle_button(
+        actions = actions.child(circle_button_loading(
             p,
             gpui_kit::SharedString::from(format!("cd-del:{id}")),
             IconName::Trash,
+            row_busy,
             move |this, _, cx| this.delete(id, cx),
             cx,
         ));
@@ -279,6 +339,7 @@ impl Render for CloudDlView {
                             .small()
                             .icon(IconName::Plus)
                             .label("新建")
+                            .disabled(self.adding)
                             .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx))),
                     )
                     .child(
@@ -287,7 +348,8 @@ impl Render for CloudDlView {
                             .small()
                             .icon(IconName::Eraser)
                             .label("清空")
-                            .disabled(count == 0)
+                            .loading(self.clearing)
+                            .disabled(count == 0 || self.clearing)
                             .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
                     )
                     .child(
@@ -295,12 +357,16 @@ impl Render for CloudDlView {
                             .ghost()
                             .small()
                             .icon(IconName::RefreshCw)
+                            .loading(self.refreshing)
+                            .disabled(self.refreshing)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
             .into_any_element();
 
-        let body: AnyElement = if self.tasks.is_empty() {
+        let body: AnyElement = if self.tasks.is_empty() && self.refreshing {
+            file_browser::loading_state(&p, "正在加载离线任务…")
+        } else if self.tasks.is_empty() {
             empty_state(
                 &p,
                 IconName::CloudDownload,

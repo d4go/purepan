@@ -13,9 +13,10 @@ use gpui_kit::component::{Sizable as _, TitleBar, WindowExt as _, v_flex};
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Bounds, Context, Entity,
     ExternalPaths, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Task, Window, WindowBounds, WindowOptions, div, px, size,
+    Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, px,
+    size,
 };
-use purepan_backend::server::events::TaskEvent;
+use purepan_backend::server::events::{TaskEvent, TransferEvent};
 use purepan_backend::server::websocket::WsServerMessage;
 
 use crate::api::{self, ApiClient};
@@ -57,6 +58,7 @@ pub struct AppController {
     update_checked: bool,
     show_minimized_progress: bool,
     background_hidden: bool,
+    share_dialog: Option<Entity<TransferDialog>>,
     task_progress_wake: async_channel::Sender<shell::task_progress::ProgressWake>,
     _storage_account_subscription: Subscription,
     _pump: Task<()>,
@@ -85,49 +87,38 @@ impl AppController {
         // 剪贴板监听:复制了新的百度分享链接时,直接弹出预填的转存对话框。
         // 以启动时的剪贴板为基线,只对之后的复制动作做出反应。
         let clipboard = cx.spawn(async move |this, cx| {
+            let mut last_seq = shell::clipboard::sequence();
             let mut last = cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()));
             loop {
-                cx.background_executor().timer(Duration::from_millis(1200)).await;
-                let Some(text) = cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text())) else {
-                    continue;
-                };
-                if last.as_deref() == Some(text.as_str()) {
-                    continue;
-                }
-                let Some((url, pwd)) = crate::util::parse_share_link(&text) else {
-                    last = Some(text);
-                    continue;
-                };
-                let opened = this.update(cx, |this, cx| {
-                    if this.screen != Screen::Main {
-                        return false;
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let seq = shell::clipboard::sequence();
+                if let Some(seq) = seq {
+                    if last_seq == Some(seq) {
+                        continue;
                     }
-                    let Some(handle) = this.window else {
-                        return false;
-                    };
-                    handle.update(cx, |_, window, cx| {
-                        if !window.is_window_active() {
-                            // 切回应用后再提示。
-                            return false;
-                        }
-                        if window.has_active_dialog(cx) {
-                            // 分享文案可直接粘贴到已有的对话框。
-                            return true;
-                        }
-                        let on_success: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(|_w, cx| {
-                            cx.global::<Backend>().ws.request_snapshot();
-                        });
-                        let dlg = cx.new(|cx| TransferDialog::new(false, "/", on_success, window, cx));
-                        dlg.update(cx, |d, cx| d.set_share(&url, pwd.as_deref(), window, cx));
-                        window.open_dialog(cx, move |d, _, _| {
-                            d.title("转存分享链接").width(px(600.)).child(dlg.clone())
-                        });
-                        true
-                    }).unwrap_or(false)
-                }).unwrap_or(false);
-                if opened {
-                    last = Some(text);
+                    last_seq = Some(seq);
                 }
+                let text = cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()));
+                if seq.is_none() {
+                    // 没有平台变更计数的环境退回文本去重。
+                    if last.as_deref() == text.as_deref() {
+                        continue;
+                    }
+                    last = text.clone();
+                }
+                let Some(text) = text else {
+                    continue;
+                };
+                let Some((url, pwd)) = crate::util::parse_share_link(&text) else {
+                    continue;
+                };
+                tracing::info!("剪贴板识别到百度分享链接");
+                let opened = this
+                    .update(cx, |this, cx| {
+                        this.open_shared_link_dialog(&url, pwd.as_deref(), cx)
+                    })
+                    .unwrap_or(false);
+                tracing::info!("剪贴板分享链接处理结果: opened={opened}");
             }
         });
         let storage_account_subscription = cx.observe_global::<AuthStore>(Self::sync_storage_account);
@@ -152,6 +143,7 @@ impl AppController {
             update_checked: false,
             show_minimized_progress: false,
             background_hidden: false,
+            share_dialog: None,
             task_progress_wake: task_progress_wake.clone(),
             _storage_account_subscription: storage_account_subscription,
             _pump: pump,
@@ -223,6 +215,67 @@ impl AppController {
         false
     }
 
+    /// 剪贴板识别到百度分享链接:即使应用隐藏到后台或最小化,也直接恢复窗口并弹出转存框。
+    fn open_shared_link_dialog(
+        &mut self,
+        url: &str,
+        pwd: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.screen != Screen::Main {
+            return false;
+        }
+        let Some(handle) = self.window else {
+            return false;
+        };
+        let was_hidden = std::mem::take(&mut self.background_hidden);
+        let existing = self.share_dialog.clone();
+        let outcome = handle
+            .update(cx, |_, window, cx| {
+                if window.has_active_dialog(cx) {
+                    if let Some(dlg) = existing {
+                        dlg.update(cx, |d, cx| d.set_share(url, pwd, window, cx));
+                        shell::window::restore_main(window, cx);
+                    }
+                    // 已打开的对话框(含无法确认归属的其它弹窗)不叠加新弹窗。
+                    return (true, None);
+                }
+                shell::window::restore_main(window, cx);
+                let on_success: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(|_w, cx| {
+                    cx.global::<Backend>().ws.request_snapshot();
+                });
+                let dlg = cx.new(|cx| TransferDialog::new(false, "/", on_success, window, cx));
+                dlg.update(cx, |d, cx| d.set_share(url, pwd, window, cx));
+                let stored = dlg.clone();
+                window.open_dialog(cx, move |d, _, _| {
+                    d.title("转存分享链接").width(px(600.)).child(dlg.clone())
+                });
+                (true, Some(stored))
+            });
+        let (handled, new_dialog) = outcome.unwrap_or((false, None));
+        if !handled {
+            self.background_hidden = was_hidden;
+            return false;
+        }
+        if let Some(dlg) = new_dialog {
+            self.share_dialog = Some(dlg);
+        }
+        let _ = self
+            .task_progress_wake
+            .try_send(shell::task_progress::ProgressWake::Sync);
+        if was_hidden {
+            // Windows 的 ShowWindow 为异步投递,窗口真正显示后再补一次前台激活。
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(30)).await;
+                cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                });
+            })
+            .detach();
+        }
+        true
+    }
+
     /// 从托盘/程序坞激活:有窗口则显示并聚焦(含隐藏/最小化还原),窗口已关闭则按当前屏幕重建。
     pub fn restore_window(&mut self, cx: &mut Context<Self>) {
         let was_hidden = std::mem::take(&mut self.background_hidden);
@@ -253,12 +306,21 @@ impl AppController {
             self.screen
         };
         let controller = cx.entity();
-        let (handle, _) = open_app_window(cx, screen, controller);
-        self.window = Some(handle);
-        let _ = self
-            .task_progress_wake
-            .try_send(shell::task_progress::ProgressWake::Sync);
-        cx.notify();
+        let opened = open_app_window(cx, screen, controller.clone());
+        let wake = self.task_progress_wake.clone();
+        cx.spawn(async move |_, cx| match opened.await {
+            Ok(handle) => {
+                cx.update(|cx| {
+                    controller.update(cx, |controller, cx| {
+                        controller.window = Some(handle);
+                        let _ = wake.try_send(shell::task_progress::ProgressWake::Sync);
+                        cx.notify();
+                    });
+                });
+            }
+            Err(error) => tracing::error!("重建主窗口失败: {error:#}"),
+        })
+        .detach();
     }
 
     fn sync_storage_account(&mut self, cx: &mut Context<Self>) {        let uid = cx.global::<AuthStore>().signed_in_uid();
@@ -461,10 +523,18 @@ impl AppController {
 
             if let Ok(Some(screen)) = plan {
                 let Some(controller) = this.upgrade() else { return };
-                let _ = cx.update(|cx| {
-                    let (handle, _) = open_app_window(cx, screen, controller.clone());
-                    let _ = controller.update(cx, |c, _| c.window = Some(handle));
-                });
+                let opened = cx.update(|cx| open_app_window(cx, screen, controller.clone()));
+                match opened.await {
+                    Ok(handle) => {
+                        let _ = cx.update(|cx| {
+                            controller.update(cx, |controller, cx| {
+                                controller.window = Some(handle);
+                                cx.notify();
+                            });
+                        });
+                    }
+                    Err(error) => tracing::error!("打开窗口失败: {error:#}"),
+                }
             }
         })
         .detach();
@@ -579,6 +649,10 @@ impl AppController {
                 });
             }
         }
+        // 转存完成后拉取最新快照,补齐转存记录的文件名/文件列表(文件夹图标依赖 is_dir)。
+        if matches!(&te.event, TaskEvent::Transfer(TransferEvent::Completed { .. })) {
+            cx.global::<Backend>().ws.request_snapshot();
+        }
     }
 
     /// 账号态变化后:广播 AccountChanged(去重),登出则回登录页。
@@ -621,15 +695,20 @@ impl AppController {
         let old = self.window;
         let controller = cx.entity().clone();
         cx.spawn(async move |_, cx| {
-            let _ = cx.update(|cx| {
-                // 先开新窗再删旧窗:GPUI 在窗口数归零时会退出应用,
-                // 必须保证切换过程中始终至少有一个窗口存在。
-                let (handle, _) = open_app_window(cx, screen, controller.clone());
-                controller.update(cx, |c, _| c.window = Some(handle));
-                if let Some(old) = old {
-                    let _ = cx.update_window(old, |_, window, _| window.remove_window());
+            let opened = cx.update(|cx| open_app_window(cx, screen, controller.clone()));
+            match opened.await {
+                Ok(handle) => {
+                    cx.update(|cx| {
+                        // 先开新窗再删旧窗:GPUI 在窗口数归零时会退出应用,
+                        // 必须保证切换过程中始终至少有一个窗口存在。
+                        controller.update(cx, |c, _| c.window = Some(handle));
+                        if let Some(old) = old {
+                            let _ = cx.update_window(old, |_, window, _| window.remove_window());
+                        }
+                    });
                 }
-            });
+                Err(error) => tracing::error!("切换窗口失败: {error:#}"),
+            }
         })
         .detach();
     }
@@ -796,12 +875,13 @@ impl Render for AppShell {
             _ => palette.chrome,
         };
 
-        let mut root = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(frame_bg)
-            .text_color(palette.text);
+        let mut root = div().flex().flex_col().size_full().text_color(palette.text);
+        if screen == Screen::Main {
+            // 整个窗口底层统一是一层透明玻璃背景(含侧栏区域),右侧数据区为实色面板
+            root = root.bg(design::glass_surface(&palette));
+        } else {
+            root = root.bg(frame_bg);
+        }
 
         match screen {
             Screen::Boot => {
@@ -866,10 +946,15 @@ impl Render for AppShell {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    // 四周留同样宽的缝并整体收圆角:右侧面板是一整块浮起的卡片。
-                    .m(px(6.))
+                    // 左右留缝、上下更窄:右侧实色面板尽量撑满高度。
+                    .ml(px(2.))
+                    .mr(px(2.))
+                    .mt(px(2.))
+                    .mb(px(2.))
                     .rounded(radius::LG)
                     .bg(palette.canvas)
+                    .border_1()
+                    .border_color(palette.border)
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_background));
                 let content = if cfg!(target_os = "macos") {
                     content.child(title_overlay).child(main_body)
@@ -893,7 +978,6 @@ impl Render for AppShell {
                                 .h_full()
                                 .flex_shrink_0()
                                 .relative()
-                                .bg(palette.sidebar)
                                 .child(
                                     div()
                                         .absolute()
@@ -902,7 +986,7 @@ impl Render for AppShell {
                                         .right_0()
                                         .h(px(28.))
                                         .child(app_title_bar::drag_strip(
-                                            palette.sidebar,
+                                            gpui_kit::transparent_black(),
                                             window,
                                             cx,
                                         )),
@@ -938,19 +1022,30 @@ async fn wait_ready(status: &mut tokio::sync::watch::Receiver<BackendStatus>) ->
 /// 随后交给引导任务校准状态。窗口创建会触发首帧渲染,不能处于 controller.update 内。
 pub fn open_initial(cx: &mut App, controller: Entity<AppController>) {
     let screen = controller.update(cx, |c, cx| c.probe_boot(cx));
-    let (handle, _) = open_app_window(cx, screen, controller.clone());
-    controller.update(cx, |c, cx| {
-        c.window = Some(handle);
-        c.sync_storage_account(cx);
-    });
-    controller.update(cx, |c, cx| c.spawn_boot(cx));
+    let opened = open_app_window(cx, screen, controller.clone());
+    cx.spawn(async move |cx| match opened.await {
+        Ok(handle) => {
+            cx.update(|cx| {
+                controller.update(cx, |c, cx| {
+                    c.window = Some(handle);
+                    c.sync_storage_account(cx);
+                });
+                controller.update(cx, |c, cx| c.spawn_boot(cx));
+            });
+        }
+        Err(error) => {
+            tracing::error!("打开主窗口失败: {error:#}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
 }
 
 fn open_app_window(
     cx: &mut App,
     screen: Screen,
     controller: Entity<AppController>,
-) -> (AnyWindowHandle, Entity<AppShell>) {
+) -> Task<anyhow::Result<AnyWindowHandle>> {
     let options = match screen {
         Screen::Boot | Screen::Login => WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -971,19 +1066,29 @@ fn open_app_window(
                 cx,
             ))),
             window_min_size: Some(size(px(960.), px(640.))),
+            window_background: WindowBackgroundAppearance::Blurred,
             app_id: Some("com.d4go.PurePan".into()),
             icon: Some(crate::util::app_icon()),
             ..TitleBar::window_options()
         },
     };
-    gpui_kit::open_window(options, cx, |window, cx| {
+    let window = cx.open_window(options, move |window, cx| {
         let close_controller = controller.clone();
         window.on_window_should_close(cx, move |window, cx| {
             close_controller.update(cx, |controller, cx| controller.request_close(window, cx))
         });
-        cx.new(|cx| AppShell::new(controller.clone(), window, cx))
+        let shell = cx.new(|cx| AppShell::new(controller.clone(), window, cx));
+        cx.new(|cx| {
+            let mut root = gpui_kit::base::Root::new(shell, window, cx);
+            // Root 默认会铺一层不透明主题背景,盖住系统窗口模糊;首帧前就覆盖为透明,让 AppShell 自己的玻璃背景透出模糊桌面。
+            root.style().background = Some(gpui_kit::transparent_black().into());
+            root
+        })
+    });
+    cx.spawn(async move |_| {
+        let handle = window.await?;
+        Ok(handle.into())
     })
-    .expect("无法打开窗口")
 }
 
 fn render_title_bar(

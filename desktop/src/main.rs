@@ -6,6 +6,7 @@ mod backend_embed;
 mod bridge;
 mod components;
 mod design;
+mod file_icons;
 mod shell;
 mod state;
 mod theme;
@@ -40,19 +41,14 @@ fn main() {
     #[cfg(target_os = "windows")]
     shell::tray_windows::spawn(ui_tx.clone());
 
+    let reopen_tx = ui_tx.clone();
     let backend = backend_embed::spawn(ui_tx);
 
-    // macOS 点击程序坞图标会触发 reopen:窗口被关闭后按当前屏幕重建,
-    // 避免进程还活着却无法再打开界面。
-    let controller_slot: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<app::AppController>>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(None));
-    let reopen_slot = std::rc::Rc::clone(&controller_slot);
-
-    let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
-    application.on_reopen(move |cx| {
-        if let Some(controller) = reopen_slot.borrow().clone() {
-            controller.update(cx, |c, cx| c.restore_window(cx));
-        }
+    // macOS 点击程序坞图标会触发 reopen:通过事件队列异步恢复窗口,
+    // 避免在 App 已被借用的回调里直接重入 controller.update。
+    let application = gpui_kit::application().with_assets(file_icons::AppAssets);
+    application.on_reopen(move |_cx| {
+        let _ = reopen_tx.try_send(bridge::UiEvent::ActivateWindow);
     });
     application.run(move |cx| {
             gpui_kit::init(cx);
@@ -64,7 +60,6 @@ fn main() {
             cx.set_global(UiPrefs::default());
 
             let controller = cx.new(|cx| app::AppController::new(cx, ui_rx));
-            *controller_slot.borrow_mut() = Some(controller.clone());
             app::open_initial(cx, controller);
     });
 }

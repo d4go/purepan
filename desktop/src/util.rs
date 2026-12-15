@@ -241,6 +241,20 @@ pub fn format_timestamp(ts: i64) -> String {
         .unwrap_or_else(|| "-".into())
 }
 
+/// Unix 秒 → 列表时间(YYYY-MM-DD HH:MM,0 → "-")。
+pub fn format_list_time(ts: i64) -> String {
+    if ts == 0 {
+        return "-".into();
+    }
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "-".into())
+}
+
 /// Unix 秒 → 相对时间(刚刚 / N分钟前 / 昨天 / N天前 / 日期)。
 pub fn format_relative_time(ts: i64) -> String {
     if ts == 0 {
@@ -270,18 +284,41 @@ pub fn format_relative_time(ts: i64) -> String {
 
 /// 扩展名 → 中文类型(移植 FilesView.getFileType)。
 pub fn file_type(filename: &str) -> &'static str {
+    let lower = filename.to_ascii_lowercase();
+    if let Some((stem, tail)) = lower.rsplit_once('.')
+        && !tail.is_empty()
+        && tail.chars().all(|c| c.is_ascii_digit())
+        && let Some((_, base)) = stem.rsplit_once('.')
+        && matches!(
+            base,
+            "7z" | "zip" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "iso"
+        )
+    {
+        return "压缩包";
+    }
     let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
     match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" => "图片",
-        "mp4" | "avi" | "mov" | "mkv" | "flv" => "视频",
-        "mp3" | "wav" | "flac" | "aac" => "音频",
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" | "bmp" | "tif" | "tiff" | "heic"
+        | "heif" | "psd" | "ai" | "raw" | "cr2" | "nef" => "图片",
+        "mp4" | "avi" | "mov" | "mkv" | "flv" | "wmv" | "webm" | "m4v" | "ts" | "mpg"
+        | "mpeg" | "rm" | "rmvb" | "3gp" | "f4v" | "vob" => "视频",
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "wma" | "ape" | "aiff" | "mid"
+        | "midi" | "m3u" | "m3u8" => "音频",
         "pdf" => "PDF",
-        "doc" | "docx" => "文档",
-        "txt" | "md" => "文本",
-        "zip" | "rar" | "7z" | "tar" | "gz" => "压缩",
+        "doc" | "docx" | "odt" | "pages" | "epub" | "mobi" | "azw3" => "文档",
+        "txt" | "md" | "markdown" | "rtf" | "log" => "文本",
+        "xls" | "xlsx" | "csv" | "ods" | "numbers" => "表格",
+        "ppt" | "pptx" | "odp" | "key" => "演示文稿",
+        "zip" | "rar" | "7z" | "cb7" | "cbz" | "cbr" | "tar" | "gz" | "tgz" | "bz2" | "xz"
+        | "iso" => "压缩包",
         "exe" | "msi" | "app" | "apk" | "dmg" | "deb" | "rpm" | "pkg" | "ipa" | "appx"
-        | "msix" => "程序",
-        "js" | "ts" | "py" | "java" | "cpp" => "代码",
+        | "msix" | "jar" => "程序",
+        "js" | "mjs" | "cjs" | "jsx" | "tsx" | "py" | "java" | "c" | "h" | "cpp"
+        | "cc" | "cxx" | "hpp" | "rs" | "go" | "rb" | "php" | "swift" | "kt" | "sh"
+        | "bash" | "zsh" | "bat" | "cmd" | "html" | "htm" | "css" | "scss" | "less"
+        | "json" | "xml" | "yml" | "yaml" | "toml" | "sql" => "代码",
+        "ttf" | "otf" | "woff" | "woff2" => "字体",
+        "torrent" => "种子",
         _ => "文件",
     }
 }

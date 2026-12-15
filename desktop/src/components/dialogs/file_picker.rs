@@ -10,7 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -20,10 +20,9 @@ use gpui_kit::{
 
 use crate::api::filesystem::{EntryType, FileEntry};
 use crate::api::{self, ApiClient};
+use crate::file_icons;
 use crate::state::Backend;
 use crate::util;
-
-use crate::design::icon;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerMode {
     Files,
@@ -255,7 +254,7 @@ impl Render for LocalFilePicker {
                 let size = e.size;
                 let enter_path = path.clone();
                 let checked = self.selected.contains(&path);
-                let icon = if is_dir { IconName::Folder } else { IconName::FileText };
+                let icon = file_icons::render_icon(&name, is_dir, 20.);
                 let mut row = h_flex()
                     .id(("fp-entry", ix))
                     .gap_2()
@@ -278,7 +277,7 @@ impl Render for LocalFilePicker {
                     );
                 }
                 row = row
-                    .child(Icon::new(icon).size(icon::MD).text_color(if is_dir { p.folder_icon } else { p.muted }))
+                    .child(icon)
                     .child(div().flex_1().truncate().child(name))
                     .child(div().text_color(p.muted).child(if is_dir { "-".to_string() } else { size.map(util::format_size).unwrap_or_else(|| "-".into()) }))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -312,7 +311,7 @@ impl Render for LocalFilePicker {
             .child(nav)
             .child(list)
             .child(
-                h_flex().gap_2().justify_between().items_center()
+                h_flex().w_full().gap_2().justify_between().items_center()
                     .child(div().text_color(p.muted).child(match mode {
                         PickerMode::Files => format!("已选择 {sel_count} 项"),
                         PickerMode::Directory => self.current_path.clone(),

@@ -96,6 +96,19 @@ pub fn show(window: &Window) -> bool {
     }
 }
 
+/// 开始拖动窗口:Windows 通过系统非客户区拖动循环,其余平台走 GPUI 原生实现。
+pub fn begin_move(window: &Window) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        platform::begin_move(window)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window.start_window_move();
+        true
+    }
+}
+
 /// 悬浮条窗口打开后的平台收尾(macOS 需跨应用/跨桌面保持可见)。
 #[cfg(not(target_os = "macos"))]
 pub fn after_popup_open(_window: &Window) {}
@@ -103,6 +116,13 @@ pub fn after_popup_open(_window: &Window) {}
 #[cfg(target_os = "macos")]
 pub fn after_popup_open(window: &Window) {
     platform::with_window(window, |native| {
+        if let Some(content) = native.contentView() {
+            content.setWantsLayer(true);
+            if let Some(layer) = content.layer() {
+                layer.setCornerRadius(12.0);
+                layer.setMasksToBounds(true);
+            }
+        }
         native.setHidesOnDeactivate(false);
         native.setHasShadow(false);
         native.orderFrontRegardless();
@@ -134,10 +154,12 @@ mod platform {
 
     use gpui_kit::{Bounds, Pixels, Window};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsWindowVisible, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-        SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
+        GetCursorPos, GetWindowRect, HTCAPTION, IsWindowVisible, PostMessageW, SW_HIDE, SW_SHOW,
+        SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
+        WM_NCLBUTTONDOWN,
     };
 
     use super::Frame;
@@ -198,6 +220,27 @@ mod platform {
             w: (rect.right - rect.left) as f64,
             h: (rect.bottom - rect.top) as f64,
         })
+    }
+
+    pub fn begin_move(window: &Window) -> bool {
+        let Some(hwnd) = hwnd(window) else {
+            return false;
+        };
+        let mut point = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut point) == 0 {
+                return false;
+            }
+            ReleaseCapture();
+            // WM_NCLBUTTONDOWN 的 lParam 为屏幕坐标
+            let lparam = (((point.y as u16) as usize) << 16) | ((point.x as u16) as usize);
+            PostMessageW(
+                hwnd,
+                WM_NCLBUTTONDOWN,
+                HTCAPTION as WPARAM,
+                lparam as LPARAM,
+            ) != 0
+        }
     }
 
     pub fn set_frame(handle: &NativeHandle, frame: Frame) {

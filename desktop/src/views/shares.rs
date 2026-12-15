@@ -1,11 +1,13 @@
 //! 分享管理页(分享设置):总览头部 + 三段式分享卡片(分享图标、状态胶囊、
 //! 链接与浏览数据、操作),查看提取码 / 复制链接 / 取消分享。
 
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, ClipboardItem, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
@@ -16,7 +18,9 @@ use crate::api::share::ShareRecordData;
 use crate::api::{self};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::app_sidebar::Nav;
-use crate::components::task_ui::{circle_button, empty_state, sep_dot, soft_pill, task_card};
+use crate::components::task_ui::{
+    circle_button, circle_button_loading, empty_state, sep_dot, soft_pill, task_card,
+};
 use crate::components::toast;
 use crate::design::{self, Palette, font, icon, radius, space};
 use crate::state::Backend;
@@ -37,6 +41,7 @@ pub struct SharesView {
     page: u32,
     total: u32,
     loading: bool,
+    busy_rows: HashSet<String>,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -46,7 +51,7 @@ impl SharesView {
         let sub = cx.subscribe(&hub, |this, _, ev, cx| {
             if matches!(ev, UiEvent::AccountChanged { .. }) { this.refresh(cx); }
         });
-        let mut v = Self { hub, shares: Vec::new(), page: 1, total: 0, loading: false, window_handle: window.window_handle(), _subscriptions: vec![sub] };
+        let mut v = Self { hub, shares: Vec::new(), page: 1, total: 0, loading: false, busy_rows: HashSet::new(), window_handle: window.window_handle(), _subscriptions: vec![sub] };
         v.refresh(cx);
         v
     }
@@ -83,49 +88,68 @@ impl SharesView {
     }
 
     fn cancel(&mut self, share_id: u64, cx: &mut Context<Self>) {
+        let key = format!("cancel:{share_id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.cancel_share(&[share_id]).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
                 match r {
                     Ok(_) => { this.toast(cx, ToastKind::Success, "已取消分享"); this.refresh(cx); }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
 
     fn show_detail(&mut self, share_id: u64, cx: &mut Context<Self>) {
+        let key = format!("detail:{share_id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let wh = self.window_handle;
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let a = api.clone();
             let r = api::call_api(&rt, move || async move { a.get_share_detail(share_id).await }).await;
-            if let Ok(detail) = r {
-                let _ = wh.update(cx, |_, window, cx| {
-                    let pwd = detail.pwd.clone();
-                    let url = detail.shorturl.clone();
-                    let both = format!("{url} 提取码: {pwd}");
-                    window.open_dialog(cx, move |d: Dialog, _, _| {
-                        let pwd2 = pwd.clone();
-                        let both2 = both.clone();
-                        d.title("分享详情").width(px(420.))
-                            .child(v_flex().gap_2()
-                                .child(div().child(url.clone()))
-                                .child(div().child(format!("提取码: {pwd}"))))
-                            .footer(h_flex().gap_2().justify_end()
-                                .child(Button::new("sd-copy").label("复制提取码").on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(pwd2.clone()));
-                                }))
-                                .child(Button::new("sd-copy-both").primary().label("复制全部").on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(both2.clone()));
-                                })))
-                    });
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
+                match r {
+                    Ok(detail) => {
+                        let _ = wh.update(cx, |_, window, cx| {
+                            let pwd = detail.pwd.clone();
+                            let url = detail.shorturl.clone();
+                            let both = format!("{url} 提取码: {pwd}");
+                            window.open_dialog(cx, move |d: Dialog, _, _| {
+                                let pwd2 = pwd.clone();
+                                let both2 = both.clone();
+                                d.title("分享详情").width(px(420.))
+                                    .child(v_flex().gap_2()
+                                        .child(div().child(url.clone()))
+                                        .child(div().child(format!("提取码: {pwd}"))))
+                                    .footer(h_flex().gap_2().justify_end()
+                                        .child(Button::new("sd-copy").label("复制提取码").on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(pwd2.clone()));
+                                        }))
+                                        .child(Button::new("sd-copy-both").primary().label("复制全部").on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(both2.clone()));
+                                        })))
+                            });
+                        });
+                    }
+                    Err(e) => this.toast(cx, ToastKind::Error, e.message()),
+                }
+                cx.notify();
+            });
         }).detach();
     }
 
@@ -184,14 +208,16 @@ impl SharesView {
 
         let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
-        actions = actions.child(circle_button(p, call("sh-pwd"), IconName::KeyRound, move |this, _, cx| {
+        let busy_detail = self.busy_rows.contains(&format!("detail:{id}"));
+        let busy_cancel = self.busy_rows.contains(&format!("cancel:{id}"));
+        actions = actions.child(circle_button_loading(p, call("sh-pwd"), IconName::KeyRound, busy_detail, move |this, _, cx| {
             this.show_detail(id, cx)
         }, cx));
         let link_copy = link.clone();
         actions = actions.child(circle_button(p, call("sh-copy"), IconName::Copy, move |this, window, cx| {
             this.copy(link_copy.clone(), window, cx)
         }, cx));
-        actions = actions.child(circle_button(p, call("sh-cancel"), IconName::Trash, move |this, _, cx| {
+        actions = actions.child(circle_button_loading(p, call("sh-cancel"), IconName::Trash, busy_cancel, move |this, _, cx| {
             this.cancel(id, cx)
         }, cx));
 
@@ -229,6 +255,8 @@ impl Render for SharesView {
                             .small()
                             .icon(IconName::RefreshCw)
                             .label("刷新")
+                            .loading(self.loading)
+                            .disabled(self.loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )

@@ -1,6 +1,8 @@
 //! 上传管理页:总览头部(活跃数 / 实时总速度) + 三段式任务卡片(文件类型图标、
 //! 进度、元信息、操作),秒传/加密标签,批量操作。数据来自 TaskCache(WS 驱动)。
 
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -18,10 +20,11 @@ use crate::api::{self, download::BatchOperationRequest};
 use crate::bridge::{EventHub, ToastKind, UiEvent};
 use crate::components::app_sidebar::Nav;
 use crate::components::task_ui::{
-    circle_button, empty_state, progress_bar, sep_dot, soft_pill, status_tag, task_card,
+    circle_button_loading, empty_state, progress_bar, sep_dot, soft_pill, status_tag, task_card,
 };
 use crate::components::toast;
-use crate::design::{self, Palette, font, icon, radius, space};
+use crate::design::{self, Palette, font, icon, space};
+use crate::file_icons;
 use crate::state::task_cache::{v_bool, v_f64, v_str, v_u64};
 use crate::state::{Backend, TaskCache};
 use crate::util;
@@ -33,6 +36,8 @@ fn is_active(status: &str) -> bool {
 pub struct UploadsView {
     hub: Entity<EventHub>,
     window_handle: AnyWindowHandle,
+    busy_rows: HashSet<String>,
+    batch_pending: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -44,7 +49,13 @@ impl UploadsView {
             }
         })];
         cx.global::<Backend>().ws.request_snapshot();
-        Self { hub, window_handle: window.window_handle(), _subscriptions: subs }
+        Self {
+            hub,
+            window_handle: window.window_handle(),
+            busy_rows: HashSet::new(),
+            batch_pending: None,
+            _subscriptions: subs,
+        }
     }
 
     fn toast(&self, cx: &mut Context<Self>, kind: ToastKind, msg: impl Into<String>) {
@@ -60,6 +71,11 @@ impl UploadsView {
     }
 
     fn pause_resume(&mut self, id: &str, status: &str, cx: &mut Context<Self>) {
+        let key = format!("pr:{id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let id = id.to_string();
@@ -72,12 +88,19 @@ impl UploadsView {
                 api::call_api(&rt, move || async move { api2.resume_upload(&id2).await }).await
             };
             let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
                 if let Err(e) = result { this.toast(cx, ToastKind::Error, e.message()); }
+                cx.notify();
             });
         }).detach();
     }
 
     fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        let key = format!("del:{id}");
+        if !self.busy_rows.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         let id = id.to_string();
@@ -86,19 +109,25 @@ impl UploadsView {
             let result = api::call_api(&rt, move || async move { api2.delete_upload(&id2).await }).await;
             let id = id.clone();
             let _ = this.update(cx, |this, cx| {
+                this.busy_rows.remove(&key);
                 match result {
                     Ok(_) => {
                         cx.update_global::<TaskCache, _>(|c, _| { c.uploads.remove(&id); });
                         cx.global::<Backend>().ws.request_snapshot();
-                        cx.notify();
                     }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
 
     fn batch_op(&mut self, op: &'static str, cx: &mut Context<Self>) {
+        if self.batch_pending.is_some() {
+            return;
+        }
+        self.batch_pending = Some(op);
+        cx.notify();
         let b = cx.global::<Backend>();
         let (rt, api) = (b.rt.clone(), b.api.clone());
         cx.spawn(async move |this, cx| {
@@ -110,6 +139,7 @@ impl UploadsView {
                 _ => { let a = api.clone(); api::call_api(&rt, move || async move { a.clear_failed_uploads().await.map(|_| ()) }).await }
             };
             let _ = this.update(cx, |this, cx| {
+                this.batch_pending = None;
                 match result {
                     Ok(_) => {
                         cx.update_global::<TaskCache, _>(|c, _| match op {
@@ -119,10 +149,10 @@ impl UploadsView {
                         });
                         cx.global::<Backend>().ws.request_snapshot();
                         this.toast(cx, ToastKind::Success, "操作完成");
-                        cx.notify();
                     }
                     Err(e) => this.toast(cx, ToastKind::Error, e.message()),
                 }
+                cx.notify();
             });
         }).detach();
     }
@@ -150,17 +180,7 @@ impl UploadsView {
         };
 
         // 左:文件类型图标
-        let (icon, bg, fg) = design::file_visual(&name, p.is_dark);
-        let tile = div()
-            .size(px(44.))
-            .rounded(radius::LG)
-            .bg(bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .child(Icon::new(icon).size(icon::MD).text_color(fg))
-            .into_any_element();
+        let tile = file_icons::render_icon(&name, false, 40.);
 
         // 中:名称 / 进度 / 元信息
         let mut title = h_flex().gap(space::SM).items_center().min_w_0().overflow_hidden();
@@ -234,22 +254,24 @@ impl UploadsView {
         // 右:操作区
         let mut actions = h_flex().gap(space::XXS).items_center().flex_shrink_0();
         let call = |key: &str| gpui_kit::SharedString::from(format!("{key}:{id}"));
+        let busy_pr = self.busy_rows.contains(&format!("pr:{id}"));
+        let busy_del = self.busy_rows.contains(&format!("del:{id}"));
 
         if active || paused {
             let icon = if paused { IconName::Play } else { IconName::Pause };
             let id_p = id.clone();
             let status_p = status.clone();
-            actions = actions.child(circle_button(p, call("ul-pr"), icon, move |this, _, cx| {
+            actions = actions.child(circle_button_loading(p, call("ul-pr"), icon, busy_pr, move |this, _, cx| {
                 this.pause_resume(&id_p, &status_p, cx)
             }, cx));
         } else if failed {
             let id_r = id.clone();
-            actions = actions.child(circle_button(p, call("ul-retry"), IconName::RotateCw, move |this, _, cx| {
+            actions = actions.child(circle_button_loading(p, call("ul-retry"), IconName::RotateCw, busy_pr, move |this, _, cx| {
                 this.pause_resume(&id_r, "paused", cx)
             }, cx));
         }
         let id_del = id.clone();
-        actions = actions.child(circle_button(p, call("ul-del"), IconName::Trash, move |this, _window, cx| {
+        actions = actions.child(circle_button_loading(p, call("ul-del"), IconName::Trash, busy_del, move |this, _, cx| {
             this.delete(&id_del, cx)
         }, cx));
 
@@ -301,6 +323,9 @@ impl Render for UploadsView {
                 .child(util::format_speed(total_speed))
         });
 
+        let batch_pending = self.batch_pending;
+        let batch_busy = batch_pending.is_some();
+
         let header = h_flex()
             .h(px(68.))
             .px(space::XXL)
@@ -321,7 +346,8 @@ impl Render for UploadsView {
                             .small()
                             .icon(IconName::Pause)
                             .label("全部暂停")
-                            .disabled(active_count == 0)
+                            .loading(batch_pending == Some("pause"))
+                            .disabled(active_count == 0 || batch_busy)
                             .on_click(cx.listener(|this, _, _, cx| this.batch_op("pause", cx))),
                     )
                     .child(
@@ -330,7 +356,8 @@ impl Render for UploadsView {
                             .small()
                             .icon(IconName::Play)
                             .label("全部继续")
-                            .disabled(paused_count == 0)
+                            .loading(batch_pending == Some("resume"))
+                            .disabled(paused_count == 0 || batch_busy)
                             .on_click(cx.listener(|this, _, _, cx| this.batch_op("resume", cx))),
                     )
                     .child(
@@ -339,7 +366,8 @@ impl Render for UploadsView {
                             .small()
                             .icon(IconName::CircleCheck)
                             .label("清除已完成")
-                            .disabled(completed_count == 0)
+                            .loading(batch_pending == Some("clear_completed"))
+                            .disabled(completed_count == 0 || batch_busy)
                             .on_click(cx.listener(|this, _, _, cx| this.batch_op("clear_completed", cx))),
                     )
                     .child(
@@ -348,7 +376,8 @@ impl Render for UploadsView {
                             .small()
                             .icon(IconName::Trash)
                             .label("清除失败")
-                            .disabled(failed_count == 0)
+                            .loading(batch_pending == Some("clear_failed"))
+                            .disabled(failed_count == 0 || batch_busy)
                             .on_click(cx.listener(|this, _, _, cx| this.batch_op("clear_failed", cx))),
                     )
                     .child(
