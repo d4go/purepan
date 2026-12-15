@@ -9,10 +9,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds,
-    BoxShadow, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, PlatformDisplay, Render, StatefulInteractiveElement as _, Styled as _,
-    Task, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img,
-    point, px, relative, rgb, size,
+    Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    PlatformDisplay, Render, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, point, px,
+    relative, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::Value;
@@ -28,9 +28,8 @@ use crate::util::{self, app_logo};
 
 const CARD_W: f32 = 364.;
 const CARD_H: f32 = 104.;
-const CARD_SHADOW_PAD: f32 = 20.;
-const POPUP_W: f32 = CARD_W + CARD_SHADOW_PAD * 2.;
-const POPUP_H: f32 = CARD_H + CARD_SHADOW_PAD * 2.;
+const POPUP_W: f32 = CARD_W;
+const POPUP_H: f32 = CARD_H;
 const POPUP_MARGIN: f32 = 16.;
 const MORPH_DURATION: Duration = Duration::from_millis(360);
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -844,13 +843,7 @@ impl Render for ProgressView {
             p.primary_text
         };
 
-        let pad = CARD_SHADOW_PAD * s;
         let corner = (18.0 * s).min(44.0);
-        let shadow_color: gpui_kit::Hsla = rgb(0x0F172A)
-            .alpha(if p.is_dark { 0.5 } else { 0.16 })
-            .into();
-        let shadow =
-            vec![BoxShadow::new(px(0.), px(6. * s), shadow_color).blur_radius(px(22. * s))];
         let hover_border = p.primary.alpha(0.45);
         let hover_bg = p.selected_bg;
 
@@ -906,7 +899,7 @@ impl Render for ProgressView {
                 .on_click(on_click)
         });
 
-        div().size_full().p(px(pad)).child(
+        div().size_full().child(
             div()
                 .id("task-progress-card")
                 .size_full()
@@ -916,7 +909,6 @@ impl Render for ProgressView {
                 .bg(p.card)
                 .border(px(1.))
                 .border_color(p.border)
-                .shadow(shadow)
                 .cursor_pointer()
                 .px(px(16. * s))
                 .py(px(13. * s))
