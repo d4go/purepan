@@ -709,7 +709,7 @@ impl ProgressView {
                 let progress = (started.elapsed().as_secs_f32() / MORPH_DURATION.as_secs_f32())
                     .clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - progress).powi(3);
-                native_window::set_frame(native, from.lerp(&to, eased));
+                native_window::set_frame(&native, from.lerp(&to, eased));
                 let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
                 if !alive || progress >= 1.0 {
                     break;

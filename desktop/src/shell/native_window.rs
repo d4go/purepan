@@ -39,7 +39,7 @@ pub fn capture(window: &Window) -> Option<Frame> {
     platform::capture(window)
 }
 
-pub fn set_frame(handle: NativeHandle, frame: Frame) {
+pub fn set_frame(handle: &NativeHandle, frame: Frame) {
     platform::set_frame(handle, frame);
 }
 
@@ -200,7 +200,7 @@ mod platform {
         })
     }
 
-    pub fn set_frame(handle: NativeHandle, frame: Frame) {
+    pub fn set_frame(handle: &NativeHandle, frame: Frame) {
         let hwnd = handle.hwnd as HWND;
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         unsafe {
@@ -262,7 +262,7 @@ mod platform {
         view.window().as_deref().map(action)
     }
 
-    fn native_window(handle: NativeHandle) -> &'static NSWindow {
+    fn native_window(handle: &NativeHandle) -> &'static NSWindow {
         unsafe { &*(handle.window as *const NSWindow) }
     }
 
@@ -296,7 +296,7 @@ mod platform {
         })
     }
 
-    pub fn set_frame(handle: NativeHandle, frame: Frame) {
+    pub fn set_frame(handle: &NativeHandle, frame: Frame) {
         let rect = NSRect::new(
             NSPoint::new(frame.x, frame.y),
             NSSize::new(frame.w, frame.h),
@@ -395,7 +395,7 @@ mod platform {
         })
     }
 
-    pub fn set_frame(handle: NativeHandle, frame: Frame) {
+    pub fn set_frame(handle: &NativeHandle, frame: Frame) {
         let aux = ConfigureWindowAux::new()
             .x(frame.x.round() as i32)
             .y(frame.y.round() as i32)
@@ -441,7 +441,7 @@ mod platform {
         None
     }
 
-    pub fn set_frame(_handle: NativeHandle, _frame: Frame) {}
+    pub fn set_frame(_handle: &NativeHandle, _frame: Frame) {}
 
     pub fn target_frame(
         from: Frame,
