@@ -94,12 +94,17 @@ impl LocalFilePicker {
     fn init(&mut self, initial: Option<String>, cx: &mut Context<Self>) {
         let (rt, api) = (self.rt.clone(), self.api.clone());
         cx.spawn(async move |this, cx| {
-            // 起始路径:优先 initial,否则 roots 的 defaultPath
+            // 起始路径:优先 initial,其次 roots 的 defaultPath,最后退回用户主目录。
+            // 不能直接退回 "/":Windows 上它会规范化为当前盘符根目录(如 C:\)。
             let start = if let Some(p) = initial.filter(|p| !p.is_empty()) {
                 p
             } else {
                 let roots = api::call_api(&rt, { let api = api.clone(); move || async move { api.get_roots().await } }).await;
-                roots.ok().and_then(|r| r.default_path).unwrap_or_else(|| "/".into())
+                roots
+                    .ok()
+                    .and_then(|r| r.default_path)
+                    .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| "/".into())
             };
             let _ = this.update(cx, |this, cx| {
                 this.current_path = start;

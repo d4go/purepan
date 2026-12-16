@@ -834,6 +834,14 @@ impl SettingsView {
     }
 
     fn pick_download_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.download_dir.read(cx).value().trim().to_string();
+        let initial = if current.is_empty() {
+            self.config["download"]["download_dir"]
+                .as_str()
+                .map(str::to_string)
+        } else {
+            Some(current)
+        };
         let view = cx.entity().downgrade();
         let on_confirm: Rc<dyn Fn(Vec<String>, &mut Window, &mut App)> =
             Rc::new(move |paths, window, cx| {
@@ -847,8 +855,9 @@ impl SettingsView {
                     });
                 }
             });
-        let picker =
-            cx.new(|cx| LocalFilePicker::new(PickerMode::Directory, None, on_confirm, window, cx));
+        let picker = cx.new(|cx| {
+            LocalFilePicker::new(PickerMode::Directory, initial, on_confirm, window, cx)
+        });
         window.open_dialog(cx, move |d: Dialog, _, _| {
             d.title("选择下载目录")
                 .width(px(640.))
