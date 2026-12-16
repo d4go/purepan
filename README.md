@@ -1,85 +1,72 @@
-﻿# PurePan
+<p align="center">
+  <img src="desktop/assets/icons/icon.png" width="112" height="112" alt="PurePan Logo">
+</p>
 
-<div align="center">
+<h1 align="center">PurePan</h1>
 
-![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)
-![Rust](https://img.shields.io/badge/Rust-1.95%2B-orange.svg)
-![GPUI](https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-blueviolet.svg)
+<p align="center">轻量的百度网盘第三方桌面客户端，支持 Windows、macOS 和 Linux。</p>
 
-基于 Rust + GPUI 的百度网盘第三方桌面客户端
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="Apache 2.0"></a>
+  <img src="https://img.shields.io/badge/Rust-1.95%2B-orange.svg" alt="Rust 1.95+">
+  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-blueviolet.svg" alt="GPUI + gpui-kit">
+</p>
 
-[下载](https://github.com/d4go/purepan/releases) • [功能](#-功能) • [快速开始](#-快速开始) • [配置](#️-配置) • [贡献](#-贡献)
+<p align="center">
+  <strong><a href="https://github.com/d4go/purepan/releases/latest">下载最新版</a></strong> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#功能一览">功能一览</a> ·
+  <a href="#配置">配置</a> ·
+  <a href="#从源码构建">从源码构建</a> ·
+  <a href="CONTRIBUTING.md">贡献指南</a>
+</p>
 
-</div>
+PurePan 专注于文件传输和备份。你可以批量下载整个文件夹，订阅经常更新的分享链接，或把本地目录加密后自动备份到网盘。
 
----
+桌面端使用 Rust 和 GPUI 构建，界面与后端运行在同一进程中，无需单独启动服务，也不监听本地端口。
 
-## 🎯 项目初衷
+## 快速开始
 
-官方百度网盘客户端越来越臃肿：往里塞模型、塞一堆用不上的功能，后台常驻就能吃掉 1GB 以上内存 
+从 [GitHub Releases](https://github.com/d4go/purepan/releases) 选择与你的系统和处理器匹配的安装包。
 
-So Baidu, F**K You!🖕。
-
-PurePan 只做网盘该做的事：下载、上传、转存、备份，不塞任何多余的东西。
-
-| | 官方客户端 | PurePan |
+| 系统 | 文件名后缀 | 安装方式 |
 |---|---|---|
-| 空闲内存 | 1GB+ | 50–100MB |
-| 下载时内存 |   1GB+ | 100–200MB |
+| Windows x64 | `windows-x64-setup.exe` | 运行安装程序 |
+| macOS · Apple Silicon | `macos-arm64.zip` | 解压后将 PurePan.app 拖入「应用程序」 |
+| macOS · Intel | `macos-x64.zip` | 同上 |
+| Linux x64 / ARM64 | `linux-x64.tar.gz` / `linux-arm64.tar.gz` | 进入解压后的目录，运行 `./usr/bin/purepan` |
 
-> 数值随平台、网络与任务规模变化，仅供参考。
+首次打开 PurePan 时，用百度网盘 App 扫码并确认登录。**请保持手机端 App 在前台，直到桌面端提示登录成功。** PurePan 会保存会话，过期后会自动返回登录页。
 
----
+也可以粘贴从浏览器开发者工具复制的完整 Cookie 登录。Cookie 包含账号凭据，请勿在截图、日志或 Issue 中公开。
 
-## ✨ 功能
+## 功能一览
 
-- **下载**：多线程分片、断点续传、限速、文件夹/批量下载、冲突策略、CDN 链接自动刷新
-- **上传**：文件/文件夹/批量上传、秒传、冲突策略、进度与 ETA
-- **转存**：分享链接转存（支持提取码），可转存后自动下载
-- **分享同步**：订阅分享链接，定时对比快照，只同步变动文件
-- **离线下载**：HTTP / magnet / ed2k，由百度服务器代下到网盘，完成后可自动下载到本地
-- **自动备份**：本地 ↔ 云端双向，文件监听 + 定时轮询兜底
-- **客户端加密**：AES-256-GCM，下载自动解密
-- **在线预览**：文本/代码等小文件（≤2MB，txt / md / json / 代码等）无需下载直接在独立窗口中查看，支持语法高亮与复制
-- **在线播放**：通过网盘 Range 直链在独立播放器窗口中流式播放视频（MP4 / MOV / MKV；H.264 / HEVC / VP9 / AV1 视频；AAC / MP3 / MP2 / FLAC / Vorbis / Opus / AC3 / EAC3 / DTS / TrueHD / ALAC / PCM 音频），支持播放/暂停、快进快退、倍速、音量、真全屏（含快捷键与双击切换）、内嵌字幕与同目录外挂字幕（SRT / ASS / SSA / VTT）
-- **音乐播放**：MP3 / FLAC / AAC / WAV / Ogg Vorbis / Opus / M4A 等音频文件无需下载即可在独立播放器中在线播放，支持进度拖动、倍速、音量与后台流式缓存
-- **多账号**：按账号隔离会话与任务队列，线程按会员等级分配
-- **代理**：HTTP / SOCKS5，支持认证、连通性测试、故障自动回退
-- **登录**：APP 扫码，或直接粘贴浏览器 Cookie
-- **界面**：GPUI 原生桌面 UI，实时进度，暂停/继续/重试/批量操作
-
-桌面端与后端运行在**同一进程**：UI 通过进程内门面（`backend/src/server/inproc`）直调后端，不监听本地端口、无令牌认证。`purepan-backend` 仍可作为独立 HTTP/WebSocket 服务单独部署。
-
----
-
-## 🚀 快速开始
-
-### 下载安装包
-
-预编译产物见 [Releases](https://github.com/d4go/purepan/releases)：
-
-| 平台 | 产物 |
+| 场景 | 功能 |
 |---|---|
-| Windows x64 | NSIS 安装包 |
-| macOS（Apple Silicon / Intel） | `.app`（zip） |
-| Linux x64 / ARM64 | tar.gz（含 `.desktop` 与图标） |
+| 下载 | 多线程分片、断点续传、限速、批量下载文件夹、处理同名文件、自动刷新下载链接 |
+| 上传 | 批量上传文件和文件夹、秒传、处理同名文件、显示进度和预计剩余时间 |
+| 分享转存 | 支持带提取码的链接，转存后可自动下载到本地 |
+| 分享同步 | 订阅分享链接，定时比较文件列表，只同步有变化的文件 |
+| 离线下载 | 由百度服务器将 HTTP、Magnet 或 ED2K 资源下载到网盘，完成后可自动下载到本地 |
+| 自动备份 | 支持本地到云端、云端到本地两个方向，结合文件监听和定时检查 |
+| 客户端加密 | 使用 AES-256-GCM 加密，下载时自动解密。启用前请阅读[密钥备份说明](#密钥与文件名映射备份) |
+| 在线预览 | 直接查看不超过 2 MB 的文本、Markdown、JSON 和代码文件，支持语法高亮与复制 |
+| 影音播放 | 流式播放视频和音乐，支持拖动进度、倍速、音量调节、视频全屏和字幕 |
+| 多账号与任务管理 | 各账号独立保存会话和任务队列，按会员等级分配线程，可批量暂停、继续和重试 |
+| 网络代理 | 支持 HTTP 和 SOCKS5 代理、身份认证、连通性测试及故障自动回退 |
 
-### 登录
+<details>
+<summary>查看支持的影音格式与字幕</summary>
 
-打开应用后用百度网盘 APP 扫码，或粘贴浏览器 DevTools 里复制的完整 Cookie。
+- 视频封装格式包括 MP4、MOV 和 MKV，视频编码支持 H.264、HEVC、VP9 和 AV1。
+- 音乐播放器支持 MP3、FLAC、AAC、WAV、Ogg Vorbis、Opus 和 M4A 等格式，支持后台流式缓存。
+- 视频音轨支持 AAC、MP3、MP2、FLAC、Vorbis、Opus、AC3、EAC3、DTS、TrueHD、ALAC 和 PCM。
+- 支持内嵌字幕和同目录下的 SRT、ASS、SSA、VTT 外挂字幕。可用快捷键或双击切换全屏。
 
-扫码后**保持 APP 在前台、不要切后台**，直到应用提示登录成功；会话会自动持久化，过期后跳回登录页。
+</details>
 
-### 从源码构建
-
-```bash
-cargo run -p purepan-desktop          # 开发运行
-cargo build --release -p purepan-desktop
-```
-
-前提：Rust stable（>= 1.95）。Linux 需 `libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1 libasound2-dev pkg-config` 与 Vulkan 驱动；macOS 需 Xcode Command Line Tools；Windows 需 VS 2022 C++ 生成工具 + CMake。
-
-二进制位于 `target/{debug,release}/purepan`。无需 Node.js 或浏览器运行时。
+## 配置
 
 ### 数据目录
 
@@ -87,9 +74,7 @@ cargo build --release -p purepan-desktop
 - **release**：系统数据目录下的 `com.d4go.PurePan`
 - 可用 `PUREPAN_DATA_DIR` 覆盖
 
----
-
-## ⚙️ 配置
+### 下载设置
 
 配置文件为 `config/app.toml`（桌面端开发环境位于 `desktop/config/app.toml`）：
 
@@ -113,9 +98,9 @@ max_retries = 3
 
 `[server]` 段仅在独立后端模式下生效，桌面端不监听端口。
 
-### ⚠️ 加密文件请务必备份
+### 密钥与文件名映射备份
 
-启用客户端加密后，以下文件丢失将导致已加密文件**无法解密**：
+启用客户端加密后，请将以下两个文件备份到安全的位置。**丢失所有密钥副本将无法解密文件**，丢失映射表则可能无法恢复原始文件名。
 
 - `config/encryption.json`：加密密钥（建议同时用界面的「导出密钥」备份）
 - `config/baidu-pcs.db`：加密文件与原始文件名的映射表
@@ -124,7 +109,7 @@ max_retries = 3
 
 ---
 
-## 🔓 decrypt-cli
+## 独立解密工具
 
 独立的命令行解密工具，无需主程序即可解密 `.dat` 文件。
 
@@ -140,6 +125,28 @@ decrypt-cli decrypt --key-file encryption.json --in file.dat --out file.txt
 构建：`cargo build --release -p decrypt-cli`。支持 AES-256-GCM 与 ChaCha20-Poly1305。
 
 ---
+
+## 从源码构建
+
+安装 Rust stable 1.95 或更高版本，并按平台准备构建环境。
+
+- **macOS** 需要 Xcode Command Line Tools。
+- **Windows** 需要 VS 2022 C++ 生成工具和 CMake。
+- **Linux** 需要 Vulkan 驱动。Debian / Ubuntu 可用以下命令安装依赖。
+
+```bash
+sudo apt install libfontconfig-dev libwayland-dev libxkbcommon-x11-dev \
+  libx11-xcb-dev libssl-dev libzstd-dev libvulkan1 libasound2-dev pkg-config
+```
+
+在仓库根目录运行以下命令。
+
+```bash
+cargo run -p purepan-desktop             # 开发运行
+cargo build --release -p purepan-desktop # 构建发布版本
+```
+
+发布版本位于 `target/release/purepan`（Windows 为 `purepan.exe`），无需 Node.js 或浏览器运行时。
 
 <details>
 <summary><b>🖥️ 独立后端模式（可选）</b>（点击展开）</summary>
@@ -196,7 +203,9 @@ cargo test --workspace
 
 ---
 
-## 🤝 贡献
+## 贡献
+
+提交前请阅读[贡献指南](CONTRIBUTING.md)。
 
 1. Fork 本仓库，创建特性分支
 2. 提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/)（`feat`/`fix`/`docs`/`chore` 等），CI 会校验 PR 标题与每个 commit
