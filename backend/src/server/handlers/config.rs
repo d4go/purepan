@@ -242,11 +242,11 @@ pub async fn update_config(
     };
     let proxy_changed = old_proxy != new_config.network.proxy;
 
-    // 保存到文件（包含完整的路径验证）
+    // 保存到文件（包含完整的路径验证）；失败时返回具体原因，便于界面提示用户。
     let validation_result = new_config
         .save_to_file("config/app.toml")
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(|e| ApiError::BadRequest(format!("{e:#}")))?;
 
     // 更新内存中的配置
     *app_state.config.write().await = new_config.clone();
