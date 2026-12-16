@@ -1,6 +1,7 @@
 //! 播放线程主循环:解封装、音视频解码、音画同步与命令处理。
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,13 +31,15 @@ use super::h264::DecodedVideoFrame;
 use super::keyframes::{mkv_keyframe_times, mp4_keyframe_times};
 use super::source::RemoteMediaSource;
 use super::subtitle;
-use super::video::{mp4_video_codec_hint, VideoCodec, VideoDecoder};
+use super::video::{mp4_video_codec_hint, VideoCodec};
+use super::worker::{VideoOut, VideoWorker, WorkerConfig};
 use super::{
     EmbeddedSubtitleTrack, PlaybackState, PlayerCommand, PlayerShared,
 };
 
 const STATUS_INTERVAL: Duration = Duration::from_millis(100);
 const AUDIO_BUFFER_LIMIT_SECS: f64 = 1.5;
+const MAX_READY_FRAMES: usize = 4;
 
 struct VideoTrackInfo {
     id: u32,
@@ -169,6 +172,8 @@ struct AudioState {
     resampler: LinearResampler,
     anchor_pts: f64,
     anchor_frame: u64,
+    /// 下一包有效音频的容器 PTS 作为音频时钟起点(与视频真实 PTS 对齐)
+    anchor_on_first_packet: bool,
 }
 
 struct PendingFrame {
@@ -244,7 +249,10 @@ struct Engine {
     cmd_rx: std::sync::mpsc::Receiver<PlayerCommand>,
     format: Box<dyn FormatReader>,
     video: VideoTrackInfo,
-    video_decoder: VideoDecoder,
+    video_worker: Option<VideoWorker>,
+    pending_video_packet: Option<(Vec<u8>, f64)>,
+    video_flush_sent: bool,
+    video_worker_eof: bool,
     audio: Option<AudioState>,
     subtitle_tracks: Vec<SubtitleTrackState>,
     active_embedded_sub: Option<u32>,
@@ -265,14 +273,12 @@ struct Engine {
     frame_seq: u64,
     wall_anchor_pts: f64,
     wall_anchor_instant: Option<Instant>,
-    decode_errors: u32,
     keyframes: Option<Vec<f64>>,
     mkv_seek_quirks: bool,
-    next_video_pts: f64,
     frame_duration: f64,
+    frame_duration_shared: Arc<AtomicU64>,
     frame_duration_known: bool,
     ready_frames: VecDeque<PendingFrame>,
-    video_flush_done: bool,
 }
 
 pub fn run(
@@ -388,7 +394,6 @@ pub(crate) fn run_with_source(
         .or_else(|| video_params.extra_data.first())
         .map(|e| e.data.to_vec())
         .unwrap_or_default();
-    let video_decoder = VideoDecoder::new(video_codec, &extra_data)?;
     let video = VideoTrackInfo {
         id: video_track.id,
         time_base: video_track.time_base,
@@ -420,6 +425,7 @@ pub(crate) fn run_with_source(
                             resampler: LinearResampler::new(),
                             anchor_pts: 0.0,
                             anchor_frame,
+                            anchor_on_first_packet: true,
                         });
                     }
                     Err(e) => {
@@ -521,12 +527,25 @@ pub(crate) fn run_with_source(
         embedded_tracks.len()
     );
 
+    let frame_duration_shared = Arc::new(AtomicU64::new(frame_duration.to_bits()));
+    let video_worker = Some(VideoWorker::spawn(WorkerConfig {
+        codec: video.codec,
+        extra_data: video.extra_data.clone(),
+        width: video.width,
+        height: video.height,
+        target: shared.target_px(),
+        base_pts: 0.0,
+        frame_duration: frame_duration_shared.clone(),
+    })?);
     let mut engine = Engine {
         shared: shared.clone(),
         cmd_rx,
         format,
         video,
-        video_decoder,
+        video_worker,
+        pending_video_packet: None,
+        video_flush_sent: false,
+        video_worker_eof: false,
         audio,
         subtitle_tracks,
         active_embedded_sub: None,
@@ -551,14 +570,12 @@ pub(crate) fn run_with_source(
         frame_seq: 0,
         wall_anchor_pts: 0.0,
         wall_anchor_instant: Some(Instant::now()),
-        decode_errors: 0,
         keyframes,
         mkv_seek_quirks: extension == "mkv",
-        next_video_pts: 0.0,
         frame_duration,
+        frame_duration_shared,
         frame_duration_known,
         ready_frames: VecDeque::new(),
-        video_flush_done: false,
     };
     engine.start_playing();
     shared.update(|st| {
@@ -640,6 +657,7 @@ fn run_audio_only(
         resampler: LinearResampler::new(),
         anchor_pts: 0.0,
         anchor_frame,
+        anchor_on_first_packet: false,
     };
     let mut duration = track_duration_secs(&audio_track).unwrap_or(0.0);
     let info = format.media_info();
@@ -1022,8 +1040,10 @@ impl Engine {
         self.eof = false;
         self.pending_frame = None;
         self.ready_frames.clear();
-        self.video_flush_done = false;
-        self.video_decoder = VideoDecoder::new(self.video.codec, &self.video.extra_data)?;
+        self.video_worker = None;
+        self.pending_video_packet = None;
+        self.video_flush_sent = false;
+        self.video_worker_eof = false;
         self.seek_drop_before = Some(target);
         self.embedded_cues.clear();
         self.embedded_active_text = None;
@@ -1114,7 +1134,7 @@ impl Engine {
                 base_pts = seek_time;
             }
         }
-        self.next_video_pts = base_pts.max(0.0);
+        self.restart_video_worker(base_pts.max(0.0))?;
         if let Some(audio) = &mut self.audio {
             if let Ok(decoder) = create_audio_decoder(&audio.params) {
                 audio.decoder = decoder;
@@ -1123,12 +1143,29 @@ impl Engine {
             audio.resampler.reset();
             audio.anchor_pts = target;
             audio.anchor_frame = audio.output.played_frames();
+            audio.anchor_on_first_packet = true;
             // 定位解码追帧期间先冻结音频时钟,目标帧就绪后再恢复。
             audio.output.set_playing(false);
         } else {
             self.wall_anchor_pts = target;
             self.wall_anchor_instant = None;
         }
+        Ok(())
+    }
+
+    fn restart_video_worker(&mut self, base_pts: f64) -> Result<()> {
+        let config = WorkerConfig {
+            codec: self.video.codec,
+            extra_data: self.video.extra_data.clone(),
+            width: self.video.width,
+            height: self.video.height,
+            target: self.shared.target_px(),
+            base_pts,
+            frame_duration: self.frame_duration_shared.clone(),
+        };
+        self.video_worker = Some(VideoWorker::spawn(config)?);
+        self.video_flush_sent = false;
+        self.video_worker_eof = false;
         Ok(())
     }
 
@@ -1222,6 +1259,8 @@ impl Engine {
     fn finish(&mut self) {
         self.finished = true;
         self.seeking = false;
+        self.force_show_paused_frame = false;
+        self.video_worker = None;
         let duration = self.duration.max(0.0);
         if let Some(audio) = &self.audio {
             audio.output.set_playing(false);
@@ -1244,15 +1283,21 @@ impl Engine {
             if !self.handle_commands()? {
                 break;
             }
+            self.ingest_worker_frames();
             if self.finished {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
             if self.paused {
                 if self.force_show_paused_frame {
-                    if self.pending_frame.is_none() && !self.eof && self.audio_can_decode_more()
-                    {
+                    if self.pending_frame.is_none() && !self.eof {
                         self.pump_packets_until_video()?;
+                    }
+                    self.ingest_worker_frames();
+                    if self.pending_frame.is_none() {
+                        if let Some(frame) = self.ready_frames.pop_front() {
+                            self.pending_frame = Some(frame);
+                        }
                     }
                     if let Some(frame) = self.pending_frame.take() {
                         self.emit_frame(frame);
@@ -1269,17 +1314,36 @@ impl Engine {
                 continue;
             }
 
+            // 显示到期帧;按 mpv 的追帧思路:落后超过一帧 + 10ms 的迟到帧直接丢弃
             let pos = self.position();
-            if let Some(frame) = &self.pending_frame {
-                if self.seeking || frame.pts <= pos + 0.010 {
-                    let frame = self.pending_frame.take().expect("pending frame checked");
-                    self.last_frame_pts = Some(frame.pts);
+            loop {
+                self.ingest_worker_frames();
+                if self.pending_frame.is_none() {
+                    if let Some(frame) = self.ready_frames.pop_front() {
+                        self.pending_frame = Some(frame);
+                    }
+                }
+                let Some(frame) = &self.pending_frame else {
+                    break;
+                };
+                if !self.seeking && frame.pts > pos + 0.010 {
+                    break;
+                }
+                let frame = self.pending_frame.take().expect("pending frame checked");
+                self.last_frame_pts = Some(frame.pts);
+                let late = pos - frame.pts;
+                let drop_threshold = self.frame_duration + 0.010;
+                // 有更新的帧排队时丢弃迟到帧追帧;若解码器本身慢到只有这一帧,仍显示它保持画面更新
+                let drop_late =
+                    !self.seeking && late > drop_threshold && !self.ready_frames.is_empty();
+                if !drop_late {
                     self.emit_frame(frame);
                     if self.seeking {
                         self.seeking = false;
                         self.shared.update(|st| st.seeking = false);
                         self.resume_clock_after_seek();
                     }
+                    break;
                 }
             }
 
@@ -1291,6 +1355,7 @@ impl Engine {
             }
 
             if self.eof
+                && self.video_worker_eof
                 && self.pending_frame.is_none()
                 && self.ready_frames.is_empty()
                 && self.audio_drained()
@@ -1315,6 +1380,7 @@ impl Engine {
                 last_status = Instant::now();
             }
 
+            let pos = self.position();
             let sleep_ms = if let Some(frame) = &self.pending_frame {
                 let due = ((frame.pts - pos) * 1000.0).clamp(0.0, 10.0);
                 due as u64
@@ -1323,6 +1389,7 @@ impl Engine {
             };
             std::thread::sleep(Duration::from_millis(sleep_ms.max(1)));
         }
+        self.video_worker = None;
         if let Some(audio) = &self.audio {
             audio.output.set_cancelled();
         }
@@ -1338,35 +1405,35 @@ impl Engine {
 
     fn pump_packets_until_video(&mut self) -> Result<()> {
         loop {
+            self.ingest_worker_frames();
+            let paused_drain = self.paused && self.force_show_paused_frame;
             if self.pending_frame.is_none() {
-                while let Some(frame) = self.ready_frames.pop_front() {
-                    if let Some(drop_before) = self.seek_drop_before {
-                        if frame.pts < drop_before - 0.002 {
-                            continue;
-                        }
-                        self.seek_drop_before = None;
-                    }
+                if let Some(frame) = self.ready_frames.pop_front() {
                     self.pending_frame = Some(frame);
-                    break;
                 }
             }
             let need_audio = self.audio_buffer_low();
-            if self.pending_frame.is_some() && (!need_audio || self.eof) {
+            if self.pending_frame.is_some() && (paused_drain || !need_audio || self.eof) {
                 return Ok(());
             }
             if self.eof {
                 return Ok(());
             }
-            if !self.audio_can_decode_more() {
+            if !paused_drain && !self.audio_can_decode_more() {
                 return Ok(());
             }
-            if self.pending_frame.is_some() && self.ready_frames.len() >= 240 {
-                return Ok(());
+            if let Some((data, pts)) = self.pending_video_packet.take() {
+                if let Some(worker) = &self.video_worker {
+                    if let Err(pair) = worker.try_send_packet(data, pts) {
+                        self.pending_video_packet = Some(pair);
+                        return Ok(());
+                    }
+                }
             }
             let packet = match self.format.next_packet() {
                 Ok(Some(packet)) => packet,
                 Ok(None) => {
-                    self.flush_video();
+                    self.signal_video_eof();
                     self.on_eof();
                     continue;
                 }
@@ -1376,7 +1443,7 @@ impl Engine {
                 Err(SymphoniaError::IoError(e))
                     if e.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
-                    self.flush_video();
+                    self.signal_video_eof();
                     self.on_eof();
                     continue;
                 }
@@ -1392,57 +1459,42 @@ impl Engine {
                 {
                     self.frame_duration = pkt_dur;
                     self.frame_duration_known = true;
+                    self.frame_duration_shared
+                        .store(pkt_dur.to_bits(), Ordering::Relaxed);
                 }
-                match self.video_decoder.decode(&packet.data) {
-                    Ok(frames) => {
-                        for decoded in frames {
-                            let pts = self.next_video_pts;
-                            self.next_video_pts += self.frame_duration;
-                            if let Some(drop_before) = self.seek_drop_before {
-                                if pts < drop_before - 0.002 {
-                                    continue;
-                                }
-                                self.seek_drop_before = None;
-                            }
-                            let frame = self.make_pending_frame(pts, decoded);
-                            if self.pending_frame.is_none() {
-                                self.pending_frame = Some(frame);
-                            } else {
-                                self.ready_frames.push_back(frame);
-                            }
-                        }
-                        continue;
-                    }
-                    Err(e) => {
-                        self.decode_errors += 1;
-                        if self.decode_errors <= 3 {
-                            warn!("视频帧解码失败(已跳过): {e:#}");
-                        } else {
-                            debug!("视频帧解码失败(已跳过): {e:#}");
-                        }
-                        continue;
+                let pkt_pts = ts_secs(self.video.time_base, packet.pts.get());
+                if let Some(worker) = &self.video_worker {
+                    if let Err(pair) = worker.try_send_packet(packet.data.to_vec(), pkt_pts) {
+                        self.pending_video_packet = Some(pair);
+                        return Ok(());
                     }
                 }
+                continue;
             }
 
             if let Some(audio_track_id) = self.audio.as_ref().map(|a| a.track_id) {
                 if packet.track_id == audio_track_id {
+                    let packet_pts = self
+                        .audio
+                        .as_ref()
+                        .map(|a| ts_secs(a.time_base, packet.pts.get()))
+                        .unwrap_or(0.0);
                     if let Some(drop_before) = self.seek_drop_before {
-                        let pts = self
-                            .audio
-                            .as_ref()
-                            .map(|a| ts_secs(a.time_base, packet.pts.get()))
-                            .unwrap_or(0.0);
                         let dur = self
                             .audio
                             .as_ref()
                             .map(|a| dur_secs(a.time_base, packet.dur.get()))
                             .unwrap_or(0.0);
-                        if pts + dur <= drop_before - 0.002 {
+                        if packet_pts + dur <= drop_before - 0.002 {
                             continue;
                         }
                     }
                     if let Some(audio) = &mut self.audio {
+                        if audio.anchor_on_first_packet {
+                            audio.anchor_pts = packet_pts;
+                            audio.anchor_frame = audio.output.played_frames();
+                            audio.anchor_on_first_packet = false;
+                        }
                         let speed = self.speed;
                         if let Err(e) = audio.decode_packet(&packet, speed) {
                             debug!("音频解码失败(已跳过): {e:#}");
@@ -1460,43 +1512,92 @@ impl Engine {
         }
     }
 
-    fn flush_video(&mut self) {
-        if self.video_flush_done {
+    fn ingest_worker_frames(&mut self) {
+        loop {
+            // 严格按队列顺序:pending 只能从 ready 队首取,新收帧只入队尾
+            if self.pending_frame.is_none() {
+                if let Some(frame) = self.ready_frames.pop_front() {
+                    self.pending_frame = Some(frame);
+                }
+            }
+            let has_room =
+                self.pending_frame.is_none() || self.ready_frames.len() < MAX_READY_FRAMES;
+            if !has_room {
+                break;
+            }
+            let mut disconnected = false;
+            let message = match &self.video_worker {
+                Some(worker) => match worker.out_rx.try_recv() {
+                    Ok(message) => Some(message),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        None
+                    }
+                },
+                None => None,
+            };
+            if disconnected {
+                self.video_worker_eof = true;
+            }
+            let Some(message) = message else {
+                break;
+            };
+            match message {
+                VideoOut::Frame { pts, decoded } => {
+                    if let Some(drop_before) = self.seek_drop_before {
+                        if pts < drop_before - 0.002 {
+                            continue;
+                        }
+                        self.seek_drop_before = None;
+                    }
+                    let frame = self.make_pending_frame(pts, decoded);
+                    self.ready_frames.push_back(frame);
+                }
+                VideoOut::Eof => {
+                    self.video_worker_eof = true;
+                }
+            }
+        }
+        if self.pending_frame.is_none() {
+            if let Some(frame) = self.ready_frames.pop_front() {
+                self.pending_frame = Some(frame);
+            }
+        }
+    }
+
+    fn signal_video_eof(&mut self) {
+        if self.video_flush_sent {
             return;
         }
-        self.video_flush_done = true;
-        let frames = self.video_decoder.flush();
-        for decoded in frames {
-            let pts = self.next_video_pts;
-            self.next_video_pts += self.frame_duration;
-            if let Some(drop_before) = self.seek_drop_before {
-                if pts < drop_before - 0.002 {
-                    continue;
-                }
-                self.seek_drop_before = None;
-            }
-            let frame = self.make_pending_frame(pts, decoded);
-            self.ready_frames.push_back(frame);
+        self.video_flush_sent = true;
+        if let Some(worker) = &self.video_worker {
+            worker.send_flush();
         }
     }
 
     fn on_eof(&mut self) {
         self.eof = true;
-        if self.seeking && self.ready_frames.is_empty() {
-            self.seeking = false;
-            self.force_show_paused_frame = false;
-            self.shared.update(|st| st.seeking = false);
-        }
     }
 
     fn make_pending_frame(&self, pts: f64, decoded: DecodedVideoFrame) -> PendingFrame {
+        let source_width = if decoded.source_width > 0 {
+            decoded.source_width
+        } else {
+            decoded.width
+        };
+        let source_height = if decoded.source_height > 0 {
+            decoded.source_height
+        } else {
+            decoded.height
+        };
         let Some(buffer) =
             image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.bgra)
         else {
             return PendingFrame {
                 pts,
-                width: decoded.width,
-                height: decoded.height,
+                width: source_width,
+                height: source_height,
                 image: self
                     .shared
                     .status
@@ -1509,8 +1610,8 @@ impl Engine {
         let render = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
         PendingFrame {
             pts,
-            width: decoded.width,
-            height: decoded.height,
+            width: source_width,
+            height: source_height,
             image: render,
         }
     }
@@ -2699,4 +2800,7 @@ mod tests {
         let result = thread.join().expect("播放线程 panic");
         assert!(result.is_ok(), "播放引擎错误: {:?}", result.err());
     }
+
+
+
 }

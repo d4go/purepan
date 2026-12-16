@@ -13,7 +13,10 @@ use tracing::{debug, warn};
 
 use crate::netdisk::NetdiskClient;
 
-const RANGE_MAX_ATTEMPTS: usize = 5;
+/// 单次 Range 请求总超时:1MB 分块在正常网络下远低于此值,超时说明该连接/直链异常,换下一个
+const RANGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// 流式读取时连续无数据的空闲超时:防止 CDN 连接挂起拖住播放线程
+const RANGE_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
 pub struct MediaStream {
@@ -30,10 +33,14 @@ struct Inner {
     refresh_lock: AsyncMutex<()>,
 }
 
-struct UrlState {
-    urls: Vec<String>,
-    active: usize,
+struct UrlEntry {
+    url: String,
     referer: Option<String>,
+}
+
+struct UrlState {
+    urls: Vec<UrlEntry>,
+    cursor: usize,
 }
 
 impl UrlState {
@@ -44,25 +51,35 @@ impl UrlState {
             .cloned()
             .collect();
         let urls = if usable.is_empty() { urls } else { usable };
+        let entries = urls
+            .into_iter()
+            .map(|url| UrlEntry {
+                url,
+                referer: None,
+            })
+            .collect();
         Self {
-            urls,
-            active: 0,
-            referer: None,
+            urls: entries,
+            cursor: 0,
         }
     }
 
-    fn current(&self) -> Option<(String, Option<String>, usize)> {
-        let url = self.urls.get(self.active)?.clone();
-        Some((url, self.referer.clone(), self.urls.len()))
+    /// 轮询下一条直链(多直链分摊连接,避免单节点限速/挂起拖住所有请求)
+    fn pick(&mut self) -> Option<(String, Option<String>, usize)> {
+        if self.urls.is_empty() {
+            return None;
+        }
+        let idx = self.cursor % self.urls.len();
+        self.cursor = self.cursor.wrapping_add(1);
+        let entry = &self.urls[idx];
+        Some((entry.url.clone(), entry.referer.clone(), self.urls.len()))
     }
 
-    fn advance(&mut self) -> bool {
-        if self.active + 1 < self.urls.len() {
-            self.active += 1;
-            self.referer = None;
-            true
-        } else {
-            false
+    fn set_referer(&mut self, requested: &str, referer: String) {
+        if let Some(entry) = self.urls.iter_mut().find(|e| e.url == requested) {
+            if entry.referer.is_none() {
+                entry.referer = Some(referer);
+            }
         }
     }
 }
@@ -120,60 +137,48 @@ impl MediaStream {
 
         let mut last_reason = String::from("未知错误");
         let mut refreshed = false;
-        let mut attempts = 0usize;
-        while attempts < RANGE_MAX_ATTEMPTS {
-            attempts += 1;
-            let Some((url, referer, url_count)) = self.current_url() else {
+        let mut attempts_since_refresh = 0usize;
+        let mut total_attempts = 0usize;
+        loop {
+            total_attempts += 1;
+            if total_attempts > 16 {
+                break;
+            }
+            let Some((url, referer, url_count)) = self.pick_url() else {
                 bail!("没有可用的文件直链");
             };
-            match self
+            let attempt_result = self
                 .try_range(&url, referer.as_deref(), start, end, need)
-                .await
-            {
-                Ok(RangeOutcome::Data(bytes)) => return Ok(bytes),
-                Ok(RangeOutcome::RetryUrl(reason)) => {
-                    last_reason = reason;
-                    let advanced = self.advance_url();
-                    if !advanced || url_count <= 1 {
-                        if refreshed {
-                            break;
-                        }
-                        warn!(
-                            "媒体流 Range 请求失败({}), 正在刷新直链: path={}",
-                            last_reason, self.inner.path
-                        );
-                        self.refresh_urls().await?;
-                        refreshed = true;
-                    }
+                .await;
+            if let Ok(RangeOutcome::Data(bytes)) = attempt_result {
+                return Ok(bytes);
+            }
+            match attempt_result {
+                Ok(RangeOutcome::RetryUrl(reason)) => last_reason = reason,
+                Ok(RangeOutcome::Data(_)) => unreachable!(),
+                Err(e) => last_reason = format!("{e:#}"),
+            }
+            attempts_since_refresh += 1;
+            if attempts_since_refresh >= url_count.max(1) {
+                if refreshed {
+                    break;
                 }
-                Err(e) => {
-                    // 网络抖动:先试下一个链接,再刷新一次；仍失败则上报
-                    last_reason = format!("{e:#}");
-                    let advanced = self.advance_url();
-                    if !advanced || url_count <= 1 {
-                        if refreshed {
-                            return Err(e);
-                        }
-                        self.refresh_urls().await.map_err(|refresh_err| {
-                            anyhow!("Range 请求失败({e:#}), 刷新直链也失败: {refresh_err:#}")
-                        })?;
-                        refreshed = true;
-                    }
-                }
+                warn!(
+                    "媒体流 Range 请求失败({}), 正在刷新直链: path={}",
+                    last_reason, self.inner.path
+                );
+                self.refresh_urls().await.map_err(|refresh_err| {
+                    anyhow!("Range 请求失败({last_reason}), 刷新直链也失败: {refresh_err:#}")
+                })?;
+                refreshed = true;
+                attempts_since_refresh = 0;
             }
         }
         bail!("读取文件区间失败: {last_reason}")
     }
 
-    fn current_url(&self) -> Option<(String, Option<String>, usize)> {
-        self.inner.state.lock().ok()?.current()
-    }
-
-    fn advance_url(&self) -> bool {
-        match self.inner.state.lock() {
-            Ok(mut state) => state.advance(),
-            Err(_) => false,
-        }
+    fn pick_url(&self) -> Option<(String, Option<String>, usize)> {
+        self.inner.state.lock().ok()?.pick()
     }
 
     async fn refresh_urls(&self) -> Result<()> {
@@ -210,7 +215,7 @@ impl MediaStream {
             .get(url)
             .header(COOKIE, &self.inner.cookie)
             .header(RANGE, format!("bytes={start}-{end}"))
-            .timeout(Duration::from_secs(45));
+            .timeout(RANGE_REQUEST_TIMEOUT);
         if let Some(referer) = referer {
             req = req.header(REFERER, referer);
         }
@@ -274,9 +279,7 @@ impl MediaStream {
     fn record_redirect(&self, requested: &str, final_url: &str) {
         if requested != final_url {
             if let Ok(mut state) = self.inner.state.lock() {
-                if state.referer.is_none() {
-                    state.referer = Some(requested.to_string());
-                }
+                state.set_referer(requested, requested.to_string());
             }
         }
     }
@@ -286,14 +289,15 @@ async fn read_up_to(resp: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(limit.min(4 * 1024 * 1024));
     let mut stream = resp.bytes_stream();
     while out.len() < limit {
-        match stream.next().await {
-            Some(Ok(chunk)) => {
+        match tokio::time::timeout(RANGE_READ_IDLE_TIMEOUT, stream.next()).await {
+            Err(_) => bail!("读取 Range 响应超时(连续 {}s 无数据)", RANGE_READ_IDLE_TIMEOUT.as_secs()),
+            Ok(Some(Ok(chunk))) => {
                 let remain = limit - out.len();
                 let take = remain.min(chunk.len());
                 out.extend_from_slice(&chunk[..take]);
             }
-            Some(Err(e)) => return Err(e).context("读取 Range 响应流失败"),
-            None => break,
+            Ok(Some(Err(e))) => return Err(e).context("读取 Range 响应流失败"),
+            Ok(None) => break,
         }
     }
     Ok(out)

@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -33,6 +34,9 @@ use crate::util;
 const SUBTITLE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const SEEK_STEP_MS: i64 = 10_000;
 const SPEED_OPTIONS: [f64; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+/// 播放线程超过该时长没有心跳状态更新,判定为网络/解码缓冲卡顿并显示 loading。
+const BUFFERING_STALL_DELAY: Duration = Duration::from_millis(600);
+const BUFFERING_POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 #[derive(Clone)]
 struct LoadedSubtitle {
@@ -57,6 +61,10 @@ pub struct VideoPlayerView {
     frame: Option<Arc<RenderImage>>,
     open_error: Option<String>,
     opening: bool,
+    buffering: bool,
+    last_seeking: bool,
+    last_player_wake: Instant,
+    playback_generation: u64,
     progress_slider: Entity<SliderState>,
     volume_slider: Entity<SliderState>,
     dragging_progress: Option<f32>,
@@ -102,7 +110,10 @@ impl VideoPlayerView {
         });
         let focus_handle = cx.focus_handle();
         let mut subs = Vec::new();
-        subs.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            this.update_target_size(window);
+            cx.notify();
+        }));
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 window.focus(&this.focus_handle, cx);
@@ -161,6 +172,10 @@ impl VideoPlayerView {
             frame: None,
             open_error: None,
             opening: false,
+            buffering: false,
+            last_seeking: false,
+            last_player_wake: Instant::now(),
+            playback_generation: 0,
             progress_slider,
             volume_slider,
             dragging_progress: None,
@@ -192,6 +207,10 @@ impl VideoPlayerView {
         self.frame = None;
         self.open_error = None;
         self.opening = true;
+        self.buffering = false;
+        self.last_seeking = false;
+        self.last_player_wake = Instant::now();
+        self.playback_generation = self.playback_generation.wrapping_add(1);
         self.active_subtitle = ActiveSubtitle::Off;
         self.pending_subtitle_request = None;
         self.progress_slider.update(cx, |slider, cx| {
@@ -224,6 +243,7 @@ impl VideoPlayerView {
                         this.opening = false;
                         this.status = status;
                         this.player = Some(handle);
+                        this.update_target_size(window);
                         this.spawn_event_loop(wake_rx, window, cx);
                         cx.notify();
                     });
@@ -247,12 +267,50 @@ impl VideoPlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let generation = self.playback_generation;
         cx.spawn_in(window, async move |this, cx| {
             while wake_rx.recv().await.is_ok() {
                 let alive = this
                     .update_in(cx, |this, window, cx| {
+                        if this.playback_generation != generation {
+                            return false;
+                        }
                         this.on_player_wake(window, cx);
                         this.player.is_some()
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // 播放线程同步读网络块时会阻塞,没有状态唤醒;独立轮询心跳判断缓冲卡顿
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BUFFERING_POLL_INTERVAL).await;
+                let alive = this
+                    .update_in(cx, |this, _window, cx| {
+                        if this.playback_generation != generation || this.player.is_none() {
+                            return false;
+                        }
+                        let stalled = this.status.state == PlaybackState::Playing
+                            && !this.opening
+                            && this.last_player_wake.elapsed() >= BUFFERING_STALL_DELAY;
+                        if this.buffering != stalled {
+                            this.buffering = stalled;
+                            if stalled {
+                                tracing::info!(
+                                    "缓冲 loading 生效: 播放线程超过 {:?} 无心跳, 显示缓冲提示",
+                                    BUFFERING_STALL_DELAY
+                                );
+                            } else {
+                                tracing::info!("缓冲 loading 结束: 隐藏缓冲提示");
+                            }
+                            cx.notify();
+                        }
+                        true
                     })
                     .unwrap_or(false);
                 if !alive {
@@ -267,7 +325,20 @@ impl VideoPlayerView {
         let Some(player) = &self.player else {
             return;
         };
+        self.last_player_wake = Instant::now();
+        if self.buffering {
+            self.buffering = false;
+            tracing::info!("缓冲 loading 结束: 收到播放线程心跳, 隐藏缓冲提示");
+        }
         let status = player.status();
+        if status.seeking != self.last_seeking {
+            self.last_seeking = status.seeking;
+            if status.seeking {
+                tracing::info!("定位 loading 生效: 显示定位提示");
+            } else {
+                tracing::info!("定位 loading 结束: 隐藏定位提示");
+            }
+        }
         if status.frame_seq != self.status.frame_seq {
             self.frame = status.frame.clone();
         }
@@ -304,6 +375,25 @@ impl VideoPlayerView {
             player.toggle_play();
         }
         cx.notify();
+    }
+
+    /// 按窗口显示尺寸(设备像素)通知播放线程缩放解码输出,避免 4K 帧整帧转换与上传。
+    fn update_target_size(&self, window: &Window) {
+        let Some(player) = &self.player else {
+            return;
+        };
+        let viewport = window.viewport_size();
+        let scale = window.scale_factor();
+        let mut width = (f32::from(viewport.width) * scale).max(2.0);
+        let mut height = (f32::from(viewport.height) * scale).max(2.0);
+        const MAX_LONG_SIDE: f32 = 2560.0;
+        let long_side = width.max(height);
+        if long_side > MAX_LONG_SIDE {
+            let factor = MAX_LONG_SIDE / long_side;
+            width *= factor;
+            height *= factor;
+        }
+        player.set_target_size(width.round() as u32, height.round() as u32);
     }
 
     fn seek_by(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
@@ -593,19 +683,31 @@ impl VideoPlayerView {
     ) -> AnyElement {
         let audio_mode = self.audio_mode();
         let error = self.error_text();
-        let show_loading = self.opening
-            || (!audio_mode
-                && self.player.is_some()
-                && self.frame.is_none()
-                && error.is_none()
-                && !matches!(
-                    self.status.state,
-                    PlaybackState::Paused | PlaybackState::Finished
-                ));
+        let waiting_first_frame = !audio_mode
+            && self.player.is_some()
+            && self.frame.is_none()
+            && error.is_none()
+            && !matches!(
+                self.status.state,
+                PlaybackState::Paused | PlaybackState::Finished
+            );
+        let buffering_or_seeking = !audio_mode
+            && self.player.is_some()
+            && error.is_none()
+            && (self.buffering || self.status.seeking)
+            && !matches!(
+                self.status.state,
+                PlaybackState::Paused | PlaybackState::Finished
+            );
+        let show_loading = self.opening || waiting_first_frame || buffering_or_seeking;
         let loading_text = if audio_mode {
             "正在连接音频流…"
-        } else {
+        } else if self.opening || waiting_first_frame {
             "正在连接视频流…"
+        } else if self.status.seeking {
+            "正在定位…"
+        } else {
+            "正在缓冲…"
         };
         let subtitle_text = if audio_mode {
             None
@@ -626,19 +728,23 @@ impl VideoPlayerView {
         }
 
         if audio_mode {
-            let state_label = if self.opening || self.player.is_none() {
+            let (state_label, show_audio_spinner) = if self.opening || self.player.is_none() {
                 if self.open_error.is_some() {
-                    "连接失败"
+                    ("连接失败", false)
                 } else {
-                    "正在连接音频流…"
+                    ("正在连接音频流…", false)
                 }
+            } else if self.status.seeking {
+                ("正在定位…", true)
+            } else if self.buffering && self.status.state == PlaybackState::Playing {
+                ("正在缓冲…", true)
             } else {
                 match self.status.state {
-                    PlaybackState::Playing => "正在播放",
-                    PlaybackState::Paused => "已暂停",
-                    PlaybackState::Finished => "播放结束",
-                    PlaybackState::Error => "播放失败",
-                    PlaybackState::Loading => "正在缓冲…",
+                    PlaybackState::Playing => ("正在播放", false),
+                    PlaybackState::Paused => ("已暂停", false),
+                    PlaybackState::Finished => ("播放结束", false),
+                    PlaybackState::Error => ("播放失败", false),
+                    PlaybackState::Loading => ("正在缓冲…", true),
                 }
             };
             area = area.child(
@@ -678,10 +784,22 @@ impl VideoPlayerView {
                             .child(self.file_name.clone()),
                     )
                     .child(
-                        div()
-                            .text_size(font::SM)
-                            .text_color(rgb(0xFFFFFF).alpha(0.62))
-                            .child(state_label),
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .when(show_audio_spinner, |row| {
+                                row.child(
+                                    Spinner::new()
+                                        .with_size(px(14.))
+                                        .color(rgb(0xFFFFFF).alpha(0.75).into()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(font::SM)
+                                    .text_color(rgb(0xFFFFFF).alpha(0.62))
+                                    .child(state_label),
+                            ),
                     ),
             );
         } else {
@@ -749,6 +867,9 @@ impl VideoPlayerView {
                     .gap(space::MD)
                     .text_size(font::MD)
                     .text_color(rgb(0xFFFFFF).alpha(0.82))
+                    .when(!audio_mode && self.frame.is_some(), |overlay| {
+                        overlay.bg(rgb(0x000000).alpha(0.42))
+                    })
                     .child(Spinner::new().with_size(px(28.)).color(rgb(0xFFFFFF).alpha(0.85).into()))
                     .child(loading_text),
             );
@@ -1161,6 +1282,7 @@ impl VideoPlayerView {
 
 impl Render for VideoPlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_target_size(window);
         let p = design::palette(cx);
         let fullscreen = window.is_fullscreen();
         let key_view = cx.entity().downgrade();

@@ -5,6 +5,8 @@ use openh264::decoder::{Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
 use openh264::OpenH264API;
 
+use super::convert;
+
 #[derive(Debug, Clone)]
 pub struct AvcConfig {
     pub length_size: usize,
@@ -14,8 +16,14 @@ pub struct AvcConfig {
 
 #[derive(Clone)]
 pub struct DecodedVideoFrame {
+    /// BGRA 缓冲的像素尺寸(可能已缩放到显示尺寸)
     pub width: u32,
     pub height: u32,
+    /// 源视频显示尺寸(用于界面元数据展示)
+    pub source_width: u32,
+    pub source_height: u32,
+    /// 容器时间戳(秒);软解兜底时可能缺失,由解码线程按帧间隔补算
+    pub pts: Option<f64>,
     /// BGRA 字节序(GPUI RenderImage 所需)
     pub bgra: Vec<u8>,
 }
@@ -139,34 +147,48 @@ fn try_split_avcc_nals(sample: &[u8], length_size: usize) -> Option<Vec<&[u8]>> 
 }
 
 /// 将 AVCC 长度前缀样本拆成 NAL 列表;已是 Annex B 则按起始码拆分。
-fn split_sample_nals(sample: &[u8], length_size: usize) -> Vec<&[u8]> {
+pub(crate) fn split_sample_nals(sample: &[u8], length_size: usize) -> Vec<&[u8]> {
     if sample.is_empty() {
         return Vec::new();
     }
-    // `00 00 00 01` 不可能是合法的 AVCC 长度(长度 1 的 NAL 无意义),直接按 Annex B 处理。
-    if sample.starts_with(&[0, 0, 0, 1]) {
-        return split_annexb_nals(sample);
-    }
+    // 优先按已知的长度前缀解析:小包首 NAL 长度在 256..511 时首字节恰好是 00 00 01 xx,
+    // 不能据此误判为 Annex B。
     if let Some(nals) = try_split_avcc_nals(sample, length_size) {
         return nals;
     }
     split_annexb_nals(sample)
 }
 
-fn to_frame(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<DecodedVideoFrame> {
+fn to_frame(
+    yuv: &openh264::decoder::DecodedYUV<'_>,
+    target: (u32, u32),
+) -> Option<DecodedVideoFrame> {
     let (w, h) = yuv.dimensions();
     if w == 0 || h == 0 {
         return None;
     }
-    let mut bgra = vec![0u8; yuv.rgba8_len()];
-    yuv.write_rgba8(&mut bgra);
-    for px in bgra.chunks_exact_mut(4) {
-        px.swap(0, 2);
-    }
+    let (y_stride, u_stride, v_stride) = yuv.strides();
+    let converted = convert::planar_u8(
+        yuv.y(),
+        y_stride,
+        yuv.u(),
+        u_stride,
+        yuv.v(),
+        v_stride,
+        w,
+        h,
+        2,
+        2,
+        false,
+        target,
+    )?;
     Some(DecodedVideoFrame {
-        width: w as u32,
-        height: h as u32,
-        bgra,
+        width: converted.width,
+        height: converted.height,
+        source_width: w as u32,
+        source_height: h as u32,
+        pts: None,
+        bgra: converted.bgra,
     })
 }
 
@@ -198,7 +220,11 @@ impl H264Decoder {
     }
 
     /// 解码一个访问单元样本,有可显示帧时返回(NoFlush 下可能延迟若干帧)。
-    pub fn decode(&mut self, sample: &[u8]) -> Result<Option<DecodedVideoFrame>> {
+    pub fn decode(
+        &mut self,
+        sample: &[u8],
+        target: (u32, u32),
+    ) -> Result<Option<DecodedVideoFrame>> {
         let nals = split_sample_nals(sample, self.config.length_size);
         if nals.is_empty() {
             return Ok(None);
@@ -253,16 +279,16 @@ impl H264Decoder {
         let Some(yuv) = yuv else {
             return Ok(None);
         };
-        Ok(to_frame(&yuv))
+        Ok(to_frame(&yuv, target))
     }
 
     /// 流结束时取出解码器内部缓存的剩余帧(显示顺序)。
-    pub fn flush(&mut self) -> Result<Vec<DecodedVideoFrame>> {
+    pub fn flush(&mut self, target: (u32, u32)) -> Result<Vec<DecodedVideoFrame>> {
         let frames = self
             .decoder
             .flush_remaining()
             .map_err(|e| anyhow::anyhow!("H.264 flush 失败: {e}"))?;
-        Ok(frames.iter().filter_map(to_frame).collect())
+        Ok(frames.iter().filter_map(|yuv| to_frame(yuv, target)).collect())
     }
 }
 
@@ -284,6 +310,17 @@ mod tests {
         assert_eq!(cfg.length_size, 4);
         assert_eq!(cfg.sps, vec![vec![0x67, 0x42]]);
         assert_eq!(cfg.pps, vec![vec![0x68, 0xce]]);
+    }
+
+    #[test]
+    fn splits_small_length_prefixed_sample() {
+        // 长度前缀 0x00000105 的字节形如 00 00 01 05,不能误判为 Annex B 起始码
+        let mut sample = vec![0, 0, 1, 5, 0x65];
+        sample.extend(std::iter::repeat_n(0xaa, 260));
+        let nals = split_sample_nals(&sample, 4);
+        assert_eq!(nals.len(), 1);
+        assert_eq!(nals[0].len(), 261);
+        assert_eq!(nals[0][0], 0x65);
     }
 
     #[test]

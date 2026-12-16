@@ -67,14 +67,26 @@ truehd = "0.9.0"
 embed-resource = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# FFmpeg(libavcodec + libswscale),自动下载带 VideoToolbox 硬解的预编译静态库
+ffmpeg-sys-fframes = { version = "9.0.0", features = ["build", "static", "build-videotoolbox"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSWindow", "NSPasteboard", "objc2-quartz-core"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ffmpeg-sys-fframes = { version = "9.0.0", features = ["build", "static"] }
 ksni = { version = "0.3", features = ["blocking"] }
 x11rb = "0.13"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
