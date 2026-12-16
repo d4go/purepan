@@ -964,13 +964,16 @@ impl Render for AppShell {
                     .border_color(palette.border)
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_background));
                 let content = if cfg!(target_os = "windows") {
-                    // 标题栏相对整列定位，面板圆角从标题栏下缘开始。
-                    v_flex()
+                    // 横向布局让面板按列高扣除上下边距后拉伸，长列表在面板内滚动。
+                    div()
                         .relative()
+                        .flex()
+                        .flex_row()
                         .flex_1()
                         .min_w_0()
-                        .h_full()
-                        .child(content.child(main_body))
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(content.min_h_0().child(main_body))
                         .child(title_overlay)
                         .into_any_element()
                 } else if cfg!(target_os = "macos") {
