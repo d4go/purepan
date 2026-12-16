@@ -4,6 +4,8 @@ use gpui_kit::{
     Styled as _, Window, WindowControlArea, div, px,
 };
 
+pub const HEIGHT: gpui_kit::Pixels = px(28.);
+
 /// 自定义标题栏:仅右侧窗口控制按钮(组件库自带),不显示 logo 与应用名。
 /// 背景由调用方传入:主窗=内容面板色(与右侧白底连成一体),登录/启动窗=canvas。
 /// 高度从组件默认 34px 压到 28px(macOS 原生规格),降低顶部视觉厚度。
@@ -13,7 +15,7 @@ pub fn render(
     on_close: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> TitleBar {
     TitleBar::new()
-        .h(px(28.))
+        .h(HEIGHT)
         .bg(bg)
         .border_b_0()
         .on_close_window(on_close)
@@ -35,7 +37,7 @@ pub fn drag_strip(bg: Hsla, window: &mut Window, cx: &mut App) -> impl IntoEleme
     let state = window.use_state(cx, |_, _| DragStripState { should_move: false });
     div()
         .id("sidebar-drag-strip")
-        .h(px(28.))
+        .h(HEIGHT)
         .w_full()
         .flex_shrink_0()
         .bg(bg)

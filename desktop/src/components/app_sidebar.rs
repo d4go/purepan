@@ -187,7 +187,7 @@ where
         .flex_shrink_0()
         // 背景由 AppShell 的左列底色透出;顶部拖拽条浮在内容之上。
         // macOS 红绿灯压在左上角:品牌与首组导航让到它下面,左边缘与第一颗灯对齐;
-        // 其余平台顶部让出拖拽条高度,保持常规内边距。
+        // Windows 品牌区与标题栏共享顶部空间，Linux 保留拖拽条高度。
         .pl(if cfg!(target_os = "macos") {
             px(9.)
         } else {
@@ -196,6 +196,8 @@ where
         .pr(space::MD)
         .pt(if cfg!(target_os = "macos") {
             px(36.)
+        } else if cfg!(target_os = "windows") {
+            space::MD
         } else {
             px(34.)
         })

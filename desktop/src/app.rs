@@ -921,14 +921,14 @@ impl Render for AppShell {
                     }
                 });
                 let drop_background = palette.primary_soft;
-                // 右列标题栏浮层:不占布局高度,内容从窗口顶边开始。背景透明,
+                // 右列标题栏使用透明背景,
                 // 免得把面板左上/左下的圆角重新填成直角。
                 let title_overlay = div()
                     .absolute()
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(28.))
+                    .h(app_title_bar::HEIGHT)
                     .child(render_title_bar(
                         controller.clone(),
                         gpui_kit::transparent_black(),
@@ -938,9 +938,6 @@ impl Render for AppShell {
                     .min_h_0()
                     .overflow_hidden()
                     .child(self.main_view(nav, window, cx));
-                // macOS 没有自绘窗口按钮,浮层压在内容之下,让页面顶部的按钮照常可点;
-                // Windows/Linux 的最小化/最大化/关闭在右上角,且该区域已由系统按标题栏
-                // 命中测试接管,所以浮层必须画在内容之上,保证按钮不被页面盖住。
                 // 页面根节点保持透明，避免矩形背景覆盖外层圆角。
                 let panel_bg = if nav == Nav::Settings && !palette.is_dark {
                     gpui_kit::rgb(0xF5F7FC).into()
@@ -952,20 +949,37 @@ impl Render for AppShell {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    // 四周留缝，右侧实色面板尽量撑满高度。
+                    // Windows 为窗口控制按钮单独留出一行。
                     .ml(px(4.))
                     .mr(px(4.))
-                    .mt(px(4.))
+                    .mt(if cfg!(target_os = "windows") {
+                        app_title_bar::HEIGHT
+                    } else {
+                        px(4.)
+                    })
                     .mb(px(4.))
                     .rounded(radius::LG)
                     .bg(panel_bg)
                     .border_1()
                     .border_color(palette.border)
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_background));
-                let content = if cfg!(target_os = "macos") {
-                    content.child(title_overlay).child(main_body)
+                let content = if cfg!(target_os = "windows") {
+                    // 横向布局让面板按列高扣除上下边距后拉伸，长列表在面板内滚动。
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(content.min_h_0().child(main_body))
+                        .child(title_overlay)
+                        .into_any_element()
+                } else if cfg!(target_os = "macos") {
+                    content.child(title_overlay).child(main_body).into_any_element()
                 } else {
-                    content.child(main_body).child(title_overlay)
+                    content.child(main_body).child(title_overlay).into_any_element()
                 };
                 root = root.child(
                     div()
@@ -990,7 +1004,7 @@ impl Render for AppShell {
                                         .top_0()
                                         .left_0()
                                         .right_0()
-                                        .h(px(28.))
+                                        .h(app_title_bar::HEIGHT)
                                         .child(app_title_bar::drag_strip(
                                             gpui_kit::transparent_black(),
                                             window,
