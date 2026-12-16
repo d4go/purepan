@@ -2,18 +2,22 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use purepan_backend::media::MediaStream;
 use symphonia::core::io::MediaSource;
 use tokio::runtime::Handle;
+use tracing::warn;
 
 const BLOCK_SIZE: u64 = 1024 * 1024;
-const MAX_CACHED_BLOCKS: usize = 32;
-const MAX_PENDING: usize = 4;
+const MAX_CACHED_BLOCKS: usize = 128;
+const MAX_PENDING: usize = 8;
+/// 探测源(无独立预读线程)按读取位置触发的少量预读
 const PREFETCH_AHEAD: u64 = 2;
+/// 独立预读线程始终保持在读位置前方的窗口(约 96MB,对标 mpv 的读前缓存)
+const READAHEAD_AHEAD_BLOCKS: u64 = 96;
 
 struct CacheInner {
     blocks: HashMap<u64, Arc<Vec<u8>>>,
@@ -40,6 +44,25 @@ impl BlockCache {
 
     fn get(&self, idx: u64) -> Option<Arc<Vec<u8>>> {
         self.inner.lock().ok()?.blocks.get(&idx).cloned()
+    }
+
+    fn stats(&self) -> (usize, usize) {
+        match self.inner.lock() {
+            Ok(guard) => (guard.blocks.len(), guard.pending.len()),
+            Err(_) => (0, 0),
+        }
+    }
+
+    /// 返回 (已缓存, 正在下载, 正在下载总数)
+    fn prefetch_state(&self, idx: u64) -> (bool, bool, usize) {
+        match self.inner.lock() {
+            Ok(guard) => (
+                guard.blocks.contains_key(&idx),
+                guard.pending.contains(&idx),
+                guard.pending.len(),
+            ),
+            Err(_) => (false, true, MAX_PENDING),
+        }
     }
 
     /// 等待其他任务完成该块;返回是否已在缓存中。
@@ -116,11 +139,30 @@ pub struct RemoteMediaSource {
     pos: u64,
     cache: Arc<BlockCache>,
     cancelled: Arc<AtomicBool>,
+    readahead: Option<Arc<ReadaheadShared>>,
+}
+
+struct ReadaheadShared {
+    hint_pos: AtomicU64,
 }
 
 impl RemoteMediaSource {
     pub fn new(stream: MediaStream, rt: Handle, len: u64) -> Self {
-        Self::with_cache(stream, rt, len, Arc::new(BlockCache::new()))
+        let cache = Arc::new(BlockCache::new());
+        let shared = Arc::new(ReadaheadShared {
+            hint_pos: AtomicU64::new(0),
+        });
+        let mut source = Self::with_cache(stream.clone(), rt.clone(), len, cache.clone());
+        source.readahead = Some(shared.clone());
+        spawn_readahead(
+            stream,
+            rt,
+            source.len,
+            cache,
+            source.cancelled.clone(),
+            shared,
+        );
+        source
     }
 
     pub(crate) fn with_cache(
@@ -137,6 +179,13 @@ impl RemoteMediaSource {
             pos: 0,
             cache,
             cancelled: Arc::new(AtomicBool::new(false)),
+            readahead: None,
+        }
+    }
+
+    fn update_hint(&self) {
+        if let Some(shared) = &self.readahead {
+            shared.hint_pos.store(self.pos, Ordering::Relaxed);
         }
     }
 
@@ -153,15 +202,24 @@ impl RemoteMediaSource {
     }
 
     fn block_bounds(&self, idx: u64) -> Option<(u64, u64)> {
-        let start = idx.checked_mul(BLOCK_SIZE)?;
-        if start >= self.len {
-            return None;
-        }
-        let end = (start + BLOCK_SIZE - 1).min(self.len - 1);
-        Some((start, end))
+        block_bounds(idx, self.len)
     }
 
     fn get_block(&self, idx: u64) -> io::Result<Arc<Vec<u8>>> {
+        let started = std::time::Instant::now();
+        let result = self.get_block_inner(idx);
+        let elapsed = started.elapsed();
+        if elapsed >= Duration::from_millis(500) {
+            let (cached, pending) = self.cache.stats();
+            warn!(
+                "媒体读取慢: block={} 耗时={:?} cache_blocks={} pending={}",
+                idx, elapsed, cached, pending
+            );
+        }
+        result
+    }
+
+    fn get_block_inner(&self, idx: u64) -> io::Result<Arc<Vec<u8>>> {
         if let Some(block) = self.cache.get(idx) {
             return Ok(block);
         }
@@ -247,6 +305,7 @@ impl Read for RemoteMediaSource {
         if buf.is_empty() || self.pos >= self.len {
             return Ok(0);
         }
+        self.update_hint();
         let remaining = (self.len - self.pos).min(buf.len() as u64) as usize;
         let mut written = 0usize;
         while written < remaining {
@@ -262,9 +321,12 @@ impl Read for RemoteMediaSource {
             self.pos += take as u64;
         }
         if written > 0 {
-            let base = self.pos / BLOCK_SIZE;
-            for ahead in 0..=PREFETCH_AHEAD {
-                self.spawn_prefetch(base + ahead);
+            self.update_hint();
+            if self.readahead.is_none() {
+                let base = self.pos / BLOCK_SIZE;
+                for ahead in 0..=PREFETCH_AHEAD {
+                    self.spawn_prefetch(base + ahead);
+                }
             }
         }
         Ok(written)
@@ -285,6 +347,7 @@ impl Seek for RemoteMediaSource {
             ));
         }
         self.pos = (target as u128).min(self.len as u128) as u64;
+        self.update_hint();
         Ok(self.pos)
     }
 }
@@ -297,4 +360,86 @@ impl MediaSource for RemoteMediaSource {
     fn byte_len(&self) -> Option<u64> {
         Some(self.len)
     }
+}
+
+fn block_bounds(idx: u64, len: u64) -> Option<(u64, u64)> {
+    let start = idx.checked_mul(BLOCK_SIZE)?;
+    if start >= len {
+        return None;
+    }
+    let end = (start + BLOCK_SIZE - 1).min(len - 1);
+    Some((start, end))
+}
+
+fn spawn_readahead(
+    stream: MediaStream,
+    rt: Handle,
+    len: u64,
+    cache: Arc<BlockCache>,
+    cancelled: Arc<AtomicBool>,
+    shared: Arc<ReadaheadShared>,
+) {
+    if len == 0 {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("purepan-readahead".into())
+        .spawn(move || {
+            let block_count = len.div_ceil(BLOCK_SIZE);
+            while !cancelled.load(Ordering::Relaxed) {
+                let hint = shared.hint_pos.load(Ordering::Relaxed);
+                let hint_block = (hint / BLOCK_SIZE).min(block_count - 1);
+                let window_end = hint_block
+                    .saturating_add(READAHEAD_AHEAD_BLOCKS)
+                    .min(block_count);
+                let mut launched = false;
+                let mut full = false;
+                let mut idx = hint_block;
+                while idx < window_end {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let (cached, pending, pending_count) = cache.prefetch_state(idx);
+                    if cached || pending {
+                        idx += 1;
+                        continue;
+                    }
+                    if pending_count >= MAX_PENDING {
+                        full = true;
+                        break;
+                    }
+                    if !cache.claim_prefetch(idx) {
+                        full = true;
+                        break;
+                    }
+                    let Some((start, end)) = block_bounds(idx, len) else {
+                        cache.release(idx);
+                        break;
+                    };
+                    let expected = (end - start + 1) as usize;
+                    let stream = stream.clone();
+                    let cache = cache.clone();
+                    let cancelled = cancelled.clone();
+                    rt.spawn(async move {
+                        if cancelled.load(Ordering::Relaxed) {
+                            cache.release(idx);
+                            return;
+                        }
+                        match stream.range(start, end).await {
+                            Ok(data) if data.len() >= expected => {
+                                cache.insert(idx, Arc::new(data));
+                            }
+                            _ => cache.release(idx),
+                        }
+                    });
+                    launched = true;
+                    idx += 1;
+                }
+                if launched || full {
+                    std::thread::sleep(Duration::from_millis(3));
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
 }

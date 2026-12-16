@@ -77,6 +77,8 @@ jobs:
             libssl-dev \
             libzstd-dev \
             libasound2-dev \
+            clang \
+            libclang-dev \
             pkg-config \
             libvulkan1 \
             mesa-vulkan-drivers

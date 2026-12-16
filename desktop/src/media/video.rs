@@ -1,4 +1,5 @@
-//! 多视频编码解码:HEVC(rusty_h265)、VP9(rusty_vp9)、AV1(rav1d/dav1d)统一输出 BGRA。
+//! 视频解码入口:macOS/Linux 走 FFmpeg(libavcodec 硬解/软解 + swscale),Windows 走 Media Foundation;
+//! 初始化失败时回退内置的纯 Rust 软件解码器。
 
 use std::io::{Read, Seek, SeekFrom};
 use std::ptr::NonNull;
@@ -6,6 +7,7 @@ use std::ptr::NonNull;
 use anyhow::{bail, Result};
 use tracing::{debug, warn};
 
+use super::convert;
 use super::h264::{DecodedVideoFrame, H264Decoder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,47 +18,110 @@ pub enum VideoCodec {
     Av1,
 }
 
-pub enum VideoDecoder {
+enum DecoderKind {
     H264(H264Decoder),
     Hevc(HevcDecoder),
     Vp9(Vp9Decoder),
     Av1(Av1Decoder),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Ffmpeg(super::ffmpeg::FfmpegDecoder),
+    #[cfg(target_os = "windows")]
+    MediaFoundation(super::mf::MfDecoder),
+}
+
+pub struct VideoDecoder {
+    inner: DecoderKind,
+    target: convert::SharedTarget,
 }
 
 impl VideoDecoder {
-    pub fn new(codec: VideoCodec, extra_data: &[u8]) -> Result<Self> {
-        Ok(match codec {
-            VideoCodec::H264 => Self::H264(H264Decoder::new(extra_data)?),
-            VideoCodec::Hevc => Self::Hevc(HevcDecoder::new(extra_data)?),
-            VideoCodec::Vp9 => Self::Vp9(Vp9Decoder::new(extra_data)?),
-            VideoCodec::Av1 => Self::Av1(Av1Decoder::new(extra_data)?),
-        })
+    pub fn new(
+        codec: VideoCodec,
+        extra_data: &[u8],
+        width: u32,
+        height: u32,
+        target: convert::SharedTarget,
+    ) -> Result<Self> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        match super::ffmpeg::FfmpegDecoder::new(codec, extra_data, width, height, target.clone()) {
+            Ok(decoder) => {
+                return Ok(Self {
+                    inner: DecoderKind::Ffmpeg(decoder),
+                    target,
+                });
+            }
+            Err(e) => {
+                debug!("FFmpeg 不可用,回退内置软件解码({codec:?}): {e:#}");
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // 调试用:设置 PUREPAN_DISABLE_HW=1 可强制走软件解码
+            let disable_hw = std::env::var_os("PUREPAN_DISABLE_HW").is_some();
+            if !disable_hw {
+                match super::mf::MfDecoder::new(codec, extra_data, width, height, target.clone()) {
+                    Ok(decoder) => {
+                        return Ok(Self {
+                            inner: DecoderKind::MediaFoundation(decoder),
+                            target,
+                        });
+                    }
+                    Err(e) => {
+                        debug!("Media Foundation 不可用,回退软件解码({codec:?}): {e:#}");
+                    }
+                }
+            }
+        }
+        let _ = (width, height);
+        let inner = match codec {
+            VideoCodec::H264 => DecoderKind::H264(H264Decoder::new(extra_data)?),
+            VideoCodec::Hevc => DecoderKind::Hevc(HevcDecoder::new(extra_data)?),
+            VideoCodec::Vp9 => DecoderKind::Vp9(Vp9Decoder::new(extra_data)?),
+            VideoCodec::Av1 => DecoderKind::Av1(Av1Decoder::new(extra_data)?),
+        };
+        Ok(Self { inner, target })
     }
 
-    pub fn decode(&mut self, sample: &[u8]) -> Result<Vec<DecodedVideoFrame>> {
-        match self {
-            Self::H264(decoder) => Ok(decoder
-                .decode(sample)?
-                .into_iter()
-                .collect::<Vec<_>>()),
-            Self::Hevc(decoder) => decoder.decode(sample),
-            Self::Vp9(decoder) => decoder.decode(sample),
-            Self::Av1(decoder) => decoder.decode(sample),
+    /// 仅 Windows Media Foundation 需要按显示顺序重排;FFmpeg 自身已按显示顺序输出
+    pub fn needs_reorder(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        if matches!(self.inner, DecoderKind::MediaFoundation(_)) {
+            return true;
+        }
+        false
+    }
+
+    pub fn decode(&mut self, sample: &[u8], pts: f64) -> Result<Vec<DecodedVideoFrame>> {
+        let target = convert::target_of(&self.target);
+        match &mut self.inner {
+            DecoderKind::H264(decoder) => Ok(decoder.decode(sample, target)?.into_iter().collect()),
+            DecoderKind::Hevc(decoder) => decoder.decode(sample, pts, target),
+            DecoderKind::Vp9(decoder) => decoder.decode(sample, pts, target),
+            DecoderKind::Av1(decoder) => decoder.decode(sample, target),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            DecoderKind::Ffmpeg(decoder) => decoder.decode(sample, pts),
+            #[cfg(target_os = "windows")]
+            DecoderKind::MediaFoundation(decoder) => decoder.decode(sample, pts),
         }
     }
 
     pub fn flush(&mut self) -> Vec<DecodedVideoFrame> {
-        match self {
-            Self::H264(decoder) => match decoder.flush() {
+        let target = convert::target_of(&self.target);
+        match &mut self.inner {
+            DecoderKind::H264(decoder) => match decoder.flush(target) {
                 Ok(frames) => frames,
                 Err(e) => {
                     debug!("H.264 flush 失败(已忽略): {e:#}");
                     Vec::new()
                 }
             },
-            Self::Hevc(decoder) => decoder.flush(),
-            Self::Vp9(decoder) => decoder.flush(),
-            Self::Av1(decoder) => decoder.flush(),
+            DecoderKind::Hevc(decoder) => decoder.flush(target),
+            DecoderKind::Vp9(decoder) => decoder.flush(target),
+            DecoderKind::Av1(decoder) => decoder.flush(target),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            DecoderKind::Ffmpeg(decoder) => decoder.flush(),
+            #[cfg(target_os = "windows")]
+            DecoderKind::MediaFoundation(decoder) => decoder.flush(),
         }
     }
 }
@@ -201,91 +266,14 @@ pub fn mp4_video_codec_hint<R: Read + Seek>(mut reader: R) -> Option<(u32, Video
     None
 }
 
-// ───────────────────────── 通用 YUV → BGRA ─────────────────────────
-
-#[inline(always)]
-fn scale8(v: u16, bit_depth: u8) -> i32 {
-    if bit_depth <= 8 {
-        v as i32
-    } else {
-        let shift = bit_depth - 8;
-        ((v as i32 + (1 << (shift - 1))) >> shift).clamp(0, 255)
-    }
-}
-
-#[inline(always)]
-fn yuv_pixel_bgra(y: i32, u: i32, v: i32, bt709: bool) -> [u8; 4] {
-    let c = (y - 16).max(0) as f32;
-    let d = (u - 128) as f32;
-    let e = (v - 128) as f32;
-    let (r, g, b) = if bt709 {
-        (
-            1.164 * c + 1.793 * e,
-            1.164 * c - 0.213 * d - 0.533 * e,
-            1.164 * c + 2.112 * d,
-        )
-    } else {
-        (
-            1.164 * c + 1.596 * e,
-            1.164 * c - 0.392 * d - 0.813 * e,
-            1.164 * c + 2.017 * d,
-        )
-    };
-    [
-        b.clamp(0.0, 255.0) as u8,
-        g.clamp(0.0, 255.0) as u8,
-        r.clamp(0.0, 255.0) as u8,
-        255,
-    ]
-}
-
-#[allow(clippy::too_many_arguments)]
-fn convert_yuv<FY, FU, FV>(
-    width: usize,
-    height: usize,
-    ss_x: usize,
-    ss_y: usize,
-    bit_depth: u8,
-    mono: bool,
-    mut get_y: FY,
-    mut get_u: FU,
-    mut get_v: FV,
-) -> Vec<u8>
-where
-    FY: FnMut(usize, usize) -> u16,
-    FU: FnMut(usize, usize) -> u16,
-    FV: FnMut(usize, usize) -> u16,
-{
-    let bt709 = width >= 1280 || height >= 720;
-    let neutral = 1u16 << (bit_depth.saturating_sub(1));
-    let mut out = vec![0u8; width * height * 4];
-    for row in 0..height {
-        for col in 0..width {
-            let y = scale8(get_y(col, row), bit_depth);
-            let (u, v) = if mono {
-                (scale8(neutral, bit_depth), scale8(neutral, bit_depth))
-            } else {
-                (
-                    scale8(get_u(col / ss_x, row / ss_y), bit_depth),
-                    scale8(get_v(col / ss_x, row / ss_y), bit_depth),
-                )
-            };
-            let px = yuv_pixel_bgra(y, u, v, bt709);
-            let idx = (row * width + col) * 4;
-            out[idx..idx + 4].copy_from_slice(&px);
-        }
-    }
-    out
-}
-
 // ───────────────────────── HEVC (rusty_h265) ─────────────────────────
 
-struct HevcConfig {
-    length_size: usize,
-    parameter_sets: Vec<Vec<u8>>,
+pub(crate) struct HevcConfig {
+    pub length_size: usize,
+    pub parameter_sets: Vec<Vec<u8>>,
 }
 
-fn parse_hevc_config(data: &[u8]) -> Result<HevcConfig> {
+pub(crate) fn parse_hevc_config(data: &[u8]) -> Result<HevcConfig> {
     if data.len() < 23 {
         bail!("HEVC 解码配置过短");
     }
@@ -372,29 +360,26 @@ fn try_split_length_prefixed<'a>(sample: &'a [u8], length_size: usize) -> Option
             len = (len << 8) | sample[cursor + i] as usize;
         }
         cursor += n;
-        if len == 0 || cursor + len > sample.len() {
+        if len < 2 || cursor + len > sample.len() {
             return None;
         }
-        nals.push(&sample[cursor..cursor + len]);
+        let nal = &sample[cursor..cursor + len];
+        // HEVC NAL 头: forbidden_zero_bit=0 且 nuh_temporal_id_plus1 != 0
+        if nal[0] & 0x80 != 0 || nal[1] & 0x07 == 0 {
+            return None;
+        }
+        nals.push(nal);
         cursor += len;
     }
     (cursor == sample.len() && !nals.is_empty()).then_some(nals)
 }
 
-fn split_sample_nals(sample: &[u8], length_size: usize) -> Vec<&[u8]> {
+pub(crate) fn split_sample_nals(sample: &[u8], length_size: usize) -> Vec<&[u8]> {
     if sample.is_empty() {
         return Vec::new();
     }
-    let looks_annexb = sample.len() >= 4
-        && sample[0] == 0
-        && sample[1] == 0
-        && (sample[2] == 1 || (sample[2] == 0 && sample[3] == 1));
-    if looks_annexb {
-        let nals = split_annexb(sample);
-        if !nals.is_empty() {
-            return nals;
-        }
-    }
+    // 优先按已知的长度前缀解析:小包首 NAL 长度在 256..511 时首字节恰好是 00 00 01 xx,
+    // 不能据此误判为 Annex B(否则会把小包拆坏导致解码器报坏数据)。
     if let Some(nals) = try_split_length_prefixed(sample, length_size) {
         return nals;
     }
@@ -428,14 +413,20 @@ impl HevcDecoder {
         })
     }
 
-    pub fn decode(&mut self, sample: &[u8]) -> Result<Vec<DecodedVideoFrame>> {
+    pub fn decode(
+        &mut self,
+        sample: &[u8],
+        pts: f64,
+        target: (u32, u32),
+    ) -> Result<Vec<DecodedVideoFrame>> {
         let nals = split_sample_nals(sample, self.length_size);
         if nals.is_empty() {
             return Ok(Vec::new());
         }
+        let pts_us = Some((pts * 1_000_000.0).round() as i64);
         let mut last_error = None;
         for nal in nals {
-            if let Err(e) = self.decoder.push_nal(nal, None) {
+            if let Err(e) = self.decoder.push_nal(nal, pts_us) {
                 self.error_count += 1;
                 if self.error_count <= 6 {
                     debug!("HEVC push_nal error (type {}): {e}", (nal[0] >> 1) & 0x3f);
@@ -449,7 +440,7 @@ impl HevcDecoder {
         loop {
             match self.decoder.next_frame() {
                 Ok(frame) => {
-                    if let Some(decoded) = convert_hevc_frame(&frame) {
+                    if let Some(decoded) = convert_hevc_frame(&frame, target) {
                         out.push(decoded);
                     }
                 }
@@ -470,13 +461,13 @@ impl HevcDecoder {
         Ok(out)
     }
 
-    pub fn flush(&mut self) -> Vec<DecodedVideoFrame> {
+    pub fn flush(&mut self, target: (u32, u32)) -> Vec<DecodedVideoFrame> {
         self.decoder.flush();
         let mut out = Vec::new();
         loop {
             match self.decoder.next_frame() {
                 Ok(frame) => {
-                    if let Some(decoded) = convert_hevc_frame(&frame) {
+                    if let Some(decoded) = convert_hevc_frame(&frame, target) {
                         out.push(decoded);
                     }
                 }
@@ -487,15 +478,15 @@ impl HevcDecoder {
     }
 }
 
-fn convert_hevc_frame(frame: &rusty_h265::Frame) -> Option<DecodedVideoFrame> {
+fn convert_hevc_frame(frame: &rusty_h265::Frame, target: (u32, u32)) -> Option<DecodedVideoFrame> {
     let pic = &frame.picture;
     let width = frame.width;
     let height = frame.height;
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || pic.planes.is_empty() {
         return None;
     }
     let (cx, cy, _, _) = pic.crop;
-    let bit_depth = pic.bit_depth_luma.max(1);
+    let bit_depth = pic.bit_depth_luma.clamp(1, 16);
     let chroma_format = pic.chroma_format_idc;
     let mono = chroma_format == 0;
     let (ss_x, ss_y) = match chroma_format {
@@ -504,49 +495,43 @@ fn convert_hevc_frame(frame: &rusty_h265::Frame) -> Option<DecodedVideoFrame> {
         _ => (1, 1),
     };
     let y_plane = &pic.planes[0];
-    let u_plane = &pic.planes[1];
-    let v_plane = &pic.planes[2];
-    let ux0 = cx / ss_x;
-    let uy0 = cy / ss_y;
-    let bgra = convert_yuv(
+    let (u_data, u_stride) = if pic.planes.len() > 1 {
+        (pic.planes[1].data.as_slice(), pic.planes[1].stride)
+    } else {
+        (&[][..], 0)
+    };
+    let (v_data, v_stride) = if pic.planes.len() > 2 {
+        (pic.planes[2].data.as_slice(), pic.planes[2].stride)
+    } else {
+        (&[][..], 0)
+    };
+    if !mono && (u_data.is_empty() || v_data.is_empty()) {
+        return None;
+    }
+    let converted = convert::planar_u16(
+        &y_plane.data,
+        y_plane.stride,
+        u_data,
+        u_stride,
+        v_data,
+        v_stride,
+        cx,
+        cy,
         width,
         height,
+        bit_depth,
         ss_x,
         ss_y,
-        bit_depth,
         mono,
-        |x, y| {
-            let row = cy + y;
-            let col = cx + x;
-            if row < y_plane.height && col < y_plane.width {
-                y_plane.data[row * y_plane.stride + col]
-            } else {
-                0
-            }
-        },
-        |x, y| {
-            let row = uy0 + y;
-            let col = ux0 + x;
-            if row < u_plane.height && col < u_plane.width {
-                u_plane.data[row * u_plane.stride + col]
-            } else {
-                1 << (bit_depth - 1)
-            }
-        },
-        |x, y| {
-            let row = uy0 + y;
-            let col = ux0 + x;
-            if row < v_plane.height && col < v_plane.width {
-                v_plane.data[row * v_plane.stride + col]
-            } else {
-                1 << (bit_depth - 1)
-            }
-        },
-    );
+        target,
+    )?;
     Some(DecodedVideoFrame {
-        width: width as u32,
-        height: height as u32,
-        bgra,
+        width: converted.width,
+        height: converted.height,
+        source_width: width as u32,
+        source_height: height as u32,
+        pts: frame.pts.map(|v| v as f64 / 1_000_000.0),
+        bgra: converted.bgra,
     })
 }
 
@@ -563,28 +548,34 @@ impl Vp9Decoder {
         })
     }
 
-    pub fn decode(&mut self, sample: &[u8]) -> Result<Vec<DecodedVideoFrame>> {
+    pub fn decode(
+        &mut self,
+        sample: &[u8],
+        pts: f64,
+        target: (u32, u32),
+    ) -> Result<Vec<DecodedVideoFrame>> {
         if sample.is_empty() {
             return Ok(Vec::new());
         }
-        if let Err(e) = self.decoder.push(sample, None) {
+        let pts_us = Some((pts * 1_000_000.0).round() as i64);
+        if let Err(e) = self.decoder.push(sample, pts_us) {
             debug!("VP9 包解析失败(已跳过): {e}");
             return Ok(Vec::new());
         }
-        Ok(self.drain())
+        Ok(self.drain(target))
     }
 
-    pub fn flush(&mut self) -> Vec<DecodedVideoFrame> {
+    pub fn flush(&mut self, target: (u32, u32)) -> Vec<DecodedVideoFrame> {
         self.decoder.flush();
-        self.drain()
+        self.drain(target)
     }
 
-    fn drain(&mut self) -> Vec<DecodedVideoFrame> {
+    fn drain(&mut self, target: (u32, u32)) -> Vec<DecodedVideoFrame> {
         let mut out = Vec::new();
         loop {
             match self.decoder.next_frame() {
                 Ok(frame) => {
-                    if let Some(decoded) = convert_vp9_frame(&frame) {
+                    if let Some(decoded) = convert_vp9_frame(&frame, target) {
                         out.push(decoded);
                     }
                 }
@@ -599,7 +590,10 @@ impl Vp9Decoder {
     }
 }
 
-fn convert_vp9_frame(frame: &rusty_vp9::DecodedFrame) -> Option<DecodedVideoFrame> {
+fn convert_vp9_frame(
+    frame: &rusty_vp9::DecodedFrame,
+    target: (u32, u32),
+) -> Option<DecodedVideoFrame> {
     let width = frame.width as usize;
     let height = frame.height as usize;
     if width == 0 || height == 0 || frame.planes.len() < 3 {
@@ -608,38 +602,34 @@ fn convert_vp9_frame(frame: &rusty_vp9::DecodedFrame) -> Option<DecodedVideoFram
     let bit_depth = frame.bit_depth.clamp(8, 12) as u8;
     let ss_x = if frame.subsampling_x != 0 { 2 } else { 1 };
     let ss_y = if frame.subsampling_y != 0 { 2 } else { 1 };
+    let bytes_per_sample = if bit_depth <= 8 { 1 } else { 2 };
+    let cw = width.div_ceil(ss_x);
+    let default_y_stride = width * bytes_per_sample;
+    let default_c_stride = cw * bytes_per_sample;
+    let y_stride = frame.strides.first().copied().filter(|s| *s > 0).unwrap_or(default_y_stride);
+    let u_stride = frame.strides.get(1).copied().filter(|s| *s > 0).unwrap_or(default_c_stride);
+    let v_stride = frame.strides.get(2).copied().filter(|s| *s > 0).unwrap_or(default_c_stride);
     let y_plane = &frame.planes[0];
     let u_plane = &frame.planes[1];
     let v_plane = &frame.planes[2];
-    let y_stride = *frame.strides.first().unwrap_or(&width);
-    let u_stride = *frame.strides.get(1).unwrap_or(&0);
-    let v_stride = *frame.strides.get(2).unwrap_or(&0);
-    let read = |plane: &[u8], stride: usize, x: usize, y: usize| -> u16 {
-        if bit_depth <= 8 {
-            plane.get(y * stride + x).copied().unwrap_or(0) as u16
-        } else {
-            let idx = y * stride + x * 2;
-            match (plane.get(idx), plane.get(idx + 1)) {
-                (Some(lo), Some(hi)) => u16::from_le_bytes([*lo, *hi]),
-                _ => 0,
-            }
-        }
+    let converted = if bit_depth <= 8 {
+        convert::planar_u8(
+            y_plane, y_stride, u_plane, u_stride, v_plane, v_stride, width, height, ss_x, ss_y,
+            false, target,
+        )?
+    } else {
+        convert::planar_u16_le(
+            y_plane, y_stride, u_plane, u_stride, v_plane, v_stride, width, height, bit_depth,
+            ss_x, ss_y, false, target,
+        )?
     };
-    let bgra = convert_yuv(
-        width,
-        height,
-        ss_x,
-        ss_y,
-        bit_depth,
-        false,
-        |x, y| read(y_plane, y_stride, x, y),
-        |x, y| read(u_plane, u_stride, x, y),
-        |x, y| read(v_plane, v_stride, x, y),
-    );
     Some(DecodedVideoFrame {
-        width: frame.width,
-        height: frame.height,
-        bgra,
+        width: converted.width,
+        height: converted.height,
+        source_width: frame.width,
+        source_height: frame.height,
+        pts: frame.pts.map(|v| v as f64 / 1_000_000.0),
+        bgra: converted.bgra,
     })
 }
 
@@ -684,7 +674,7 @@ impl Av1Decoder {
         Ok(Self { ctx })
     }
 
-    pub fn decode(&mut self, sample: &[u8]) -> Result<Vec<DecodedVideoFrame>> {
+    pub fn decode(&mut self, sample: &[u8], target: (u32, u32)) -> Result<Vec<DecodedVideoFrame>> {
         if sample.is_empty() {
             return Ok(Vec::new());
         }
@@ -713,7 +703,7 @@ impl Av1Decoder {
             let res = unsafe {
                 av1_ffi::dav1d_send_data(Some(ctx), Some(NonNull::from(&mut data)))
             };
-            self.drain_pictures(&mut out);
+            self.drain_pictures(&mut out, target);
             if res.0 == 0 {
                 break;
             }
@@ -737,7 +727,7 @@ impl Av1Decoder {
         Ok(out)
     }
 
-    pub fn flush(&mut self) -> Vec<DecodedVideoFrame> {
+    pub fn flush(&mut self, target: (u32, u32)) -> Vec<DecodedVideoFrame> {
         let mut out = Vec::new();
         let Some(ctx) = self.ctx else {
             return out;
@@ -746,16 +736,16 @@ impl Av1Decoder {
         unsafe {
             let _ = av1_ffi::dav1d_send_data(Some(ctx), Some(NonNull::from(&mut data)));
         }
-        self.drain_pictures(&mut out);
+        self.drain_pictures(&mut out, target);
         // 再拉取一次,确保多线程帧缓冲全部吐出
-        self.drain_pictures(&mut out);
+        self.drain_pictures(&mut out, target);
         unsafe {
             av1_ffi::dav1d_data_unref(Some(NonNull::from(&mut data)));
         }
         out
     }
 
-    fn drain_pictures(&mut self, out: &mut Vec<DecodedVideoFrame>) {
+    fn drain_pictures(&mut self, out: &mut Vec<DecodedVideoFrame>, target: (u32, u32)) {
         let Some(ctx) = self.ctx else {
             return;
         };
@@ -765,7 +755,7 @@ impl Av1Decoder {
                 av1_ffi::dav1d_get_picture(Some(ctx), Some(NonNull::from(&mut pic)))
             };
             if res.0 == 0 {
-                if let Some(frame) = convert_av1_picture(&pic) {
+                if let Some(frame) = convert_av1_picture(&pic, target) {
                     out.push(frame);
                 }
                 unsafe {
@@ -791,7 +781,10 @@ impl Drop for Av1Decoder {
     }
 }
 
-fn convert_av1_picture(pic: &av1_ffi::Dav1dPicture) -> Option<DecodedVideoFrame> {
+fn convert_av1_picture(
+    pic: &av1_ffi::Dav1dPicture,
+    target: (u32, u32),
+) -> Option<DecodedVideoFrame> {
     let width = pic.p.w.max(0) as usize;
     let height = pic.p.h.max(0) as usize;
     if width == 0 || height == 0 {
@@ -809,57 +802,52 @@ fn convert_av1_picture(pic: &av1_ffi::Dav1dPicture) -> Option<DecodedVideoFrame>
     };
     let y_stride = pic.stride[0].max(0) as usize;
     let uv_stride = pic.stride[1].max(0) as usize;
-    let y_ptr = pic.data[0].map(|p| p.as_ptr() as *const u8);
-    let u_ptr = pic.data[1].map(|p| p.as_ptr() as *const u8);
-    let v_ptr = pic.data[2].map(|p| p.as_ptr() as *const u8);
-    let read = |base: *const u8, stride: usize, x: usize, y: usize| -> u16 {
-        if base.is_null() {
-            return 1 << (bit_depth - 1);
-        }
-        unsafe {
-            if bit_depth <= 8 {
-                *base.add(y * stride + x) as u16
-            } else {
-                let p = base.add(y * stride + x * 2) as *const u16;
-                u16::from_le(p.read_unaligned())
-            }
-        }
-    };
-    let Some(y_base) = y_ptr else {
+    let y_base = pic.data[0].map(|p| p.as_ptr() as *const u8)?;
+    if y_stride == 0 {
         return None;
+    }
+    let y_len = y_stride.checked_mul(height)?;
+    let y_slice = unsafe { std::slice::from_raw_parts(y_base, y_len) };
+    let bytes_per_sample = if bit_depth <= 8 { 1 } else { 2 };
+    let cw = width.div_ceil(ss_x);
+    let ch = height.div_ceil(ss_y);
+    let make_c_slice = |ptr: Option<*const u8>| -> Option<&[u8]> {
+        let base = ptr?;
+        if uv_stride == 0 || uv_stride < cw * bytes_per_sample {
+            return None;
+        }
+        let len = uv_stride.checked_mul(ch)?;
+        Some(unsafe { std::slice::from_raw_parts(base, len) })
     };
-    let neutral = 1u16 << (bit_depth - 1);
-    let bgra = convert_yuv(
-        width,
-        height,
-        ss_x,
-        ss_y,
-        bit_depth,
-        mono,
-        |x, y| read(y_base, y_stride, x, y),
-        |x, y| {
-            if mono {
-                neutral
-            } else {
-                u_ptr
-                    .map(|p| read(p, uv_stride, x, y))
-                    .unwrap_or(neutral)
-            }
-        },
-        |x, y| {
-            if mono {
-                neutral
-            } else {
-                v_ptr
-                    .map(|p| read(p, uv_stride, x, y))
-                    .unwrap_or(neutral)
-            }
-        },
-    );
+    let u_slice = if mono {
+        &[][..]
+    } else {
+        make_c_slice(pic.data[1].map(|p| p.as_ptr() as *const u8))?
+    };
+    let v_slice = if mono {
+        &[][..]
+    } else {
+        make_c_slice(pic.data[2].map(|p| p.as_ptr() as *const u8))?
+    };
+    let (u_stride, v_stride) = if mono { (0, 0) } else { (uv_stride, uv_stride) };
+    let converted = if bit_depth <= 8 {
+        convert::planar_u8(
+            y_slice, y_stride, u_slice, u_stride, v_slice, v_stride, width, height, ss_x, ss_y,
+            mono, target,
+        )?
+    } else {
+        convert::planar_u16_le(
+            y_slice, y_stride, u_slice, u_stride, v_slice, v_stride, width, height, bit_depth,
+            ss_x, ss_y, mono, target,
+        )?
+    };
     Some(DecodedVideoFrame {
-        width: width as u32,
-        height: height as u32,
-        bgra,
+        width: converted.width,
+        height: converted.height,
+        source_width: width as u32,
+        source_height: height as u32,
+        pts: None,
+        bgra: converted.bgra,
     })
 }
 
@@ -868,6 +856,26 @@ fn convert_av1_picture(pic: &av1_ffi::Dav1dPicture) -> Option<DecodedVideoFrame>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_small_hevc_length_prefixed_sample() {
+        // 首 NAL 长度 0x0000017d 时字节为 00 00 01 7d,不能被当作 Annex B
+        let mut sample = vec![0, 0, 1, 0x7d, 0x02, 0x01];
+        sample.extend(std::iter::repeat_n(0xaa, 379));
+        let nals = split_sample_nals(&sample, 4);
+        assert_eq!(nals.len(), 1);
+        assert_eq!(nals[0].len(), 381);
+        assert_eq!(&nals[0][..2], &[0x02, 0x01]);
+    }
+
+    #[test]
+    fn splits_hevc_annexb_sample() {
+        let sample = [0, 0, 0, 1, 0x02, 0x01, 0xaa, 0, 0, 1, 0x21, 0x01, 0xbb];
+        let nals = split_sample_nals(&sample, 4);
+        assert_eq!(nals.len(), 2);
+        assert_eq!(nals[0], &[0x02, 0x01, 0xaa]);
+        assert_eq!(nals[1], &[0x21, 0x01, 0xbb]);
+    }
 
     #[test]
     fn mp4_codec_hint_finds_av01_and_vp09() {
@@ -940,13 +948,13 @@ mod tests {
         let mut frames = Vec::new();
         loop {
             match encoder.next_packet() {
-                Ok(packet) => frames.extend(decoder.decode(&packet.data).unwrap()),
+                Ok(packet) => frames.extend(decoder.decode(&packet.data, 0.0, (0, 0)).unwrap()),
                 Err(rusty_vp9::Error::Eof) => break,
                 Err(rusty_vp9::Error::Again) => break,
                 Err(e) => panic!("VP9 编码失败: {e}"),
             }
         }
-        frames.extend(decoder.flush());
+        frames.extend(decoder.flush((0, 0)));
         assert!(!frames.is_empty(), "VP9 解码应输出帧");
         let frame = &frames[0];
         assert_eq!((frame.width, frame.height), (w, h));

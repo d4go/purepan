@@ -1,13 +1,20 @@
-//! 内置视频播放引擎:网盘 Range 流 + Symphonia 解封装/音频解码 + OpenH264 视频解码 + CPAL 输出。
+//! 内置视频播放引擎:网盘 Range 流 + Symphonia 解封装 + FFmpeg/Media Foundation 视频硬解 + CPAL 输出。
 
 pub mod audio;
+pub mod convert;
 pub mod engine;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod ffmpeg;
 pub mod h264;
 pub mod keyframes;
+#[cfg(target_os = "windows")]
+pub mod mf;
 pub mod source;
 pub mod subtitle;
 pub mod video;
+pub(crate) mod worker;
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use async_channel::{Receiver, Sender};
@@ -89,6 +96,7 @@ pub enum PlayerCommand {
 
 pub struct PlayerShared {
     pub(crate) status: Mutex<PlayerStatus>,
+    target_px: convert::SharedTarget,
     wake_tx: Sender<()>,
 }
 
@@ -96,8 +104,18 @@ impl PlayerShared {
     fn new(wake_tx: Sender<()>) -> Self {
         Self {
             status: Mutex::new(PlayerStatus::default()),
+            target_px: convert::shared_target(1920, 1080),
             wake_tx,
         }
+    }
+
+    pub(crate) fn target_px(&self) -> convert::SharedTarget {
+        self.target_px.clone()
+    }
+
+    pub fn set_target_size(&self, width: u32, height: u32) {
+        self.target_px
+            .store(convert::encode_target(width, height), Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> PlayerStatus {
@@ -148,6 +166,11 @@ impl PlayerHandle {
 
     pub fn toggle_play(&self) {
         self.send(PlayerCommand::TogglePlay);
+    }
+
+    /// 通知播放线程当前显示区域尺寸(设备像素),用于按窗口分辨率缩放解码输出。
+    pub fn set_target_size(&self, width: u32, height: u32) {
+        self.shared.set_target_size(width, height);
     }
     pub fn seek_ms(&self, ms: u64) {
         self.send(PlayerCommand::SeekMs(ms));
