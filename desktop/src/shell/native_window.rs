@@ -110,8 +110,11 @@ pub fn begin_move(window: &Window) -> bool {
 }
 
 /// 悬浮条窗口打开后的平台收尾(macOS 需跨应用/跨桌面保持可见)。
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn after_popup_open(_window: &Window) {}
+
+#[cfg(target_os = "windows")]
+pub use platform::after_popup_open;
 
 #[cfg(target_os = "macos")]
 pub fn after_popup_open(window: &Window) {
@@ -184,6 +187,34 @@ mod platform {
                 hwnd: handle.hwnd.get(),
             }),
             _ => None,
+        }
+    }
+
+    pub fn after_popup_open(window: &Window) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_STYLE, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongW,
+            WS_CAPTION, WS_POPUP,
+        };
+
+        let Some(hwnd) = hwnd(window) else {
+            return;
+        };
+        // GPUI 以零样式创建悬浮窗，Win32 会为普通顶层窗口补上标题栏和边框。
+        unsafe {
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let popup = (style & !WS_CAPTION) | WS_POPUP;
+            if style != popup {
+                SetWindowLongW(hwnd, GWL_STYLE, popup as i32);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
         }
     }
 

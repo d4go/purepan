@@ -347,7 +347,12 @@ async fn open_popup(
         display_id: display.as_ref().map(|display| display.id()),
         kind: WindowKind::PopUp,
         titlebar: None,
-        window_background: WindowBackgroundAppearance::Blurred,
+        // Windows 的系统模糊覆盖整个矩形窗口，圆角外需要完全透明。
+        window_background: if cfg!(target_os = "windows") {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Blurred
+        },
         focus: false,
         is_resizable: false,
         is_minimizable: false,
