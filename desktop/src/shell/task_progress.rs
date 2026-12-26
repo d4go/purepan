@@ -1,5 +1,5 @@
 //! 主窗口最小化/关闭到托盘时显示独立的任务进度悬浮条。
-//! 主窗口旧位置 → 右下角小卡片的缩放动画由原生窗口帧驱动。
+//! Windows 收起时在固定透明窗口内绘制动画，避免逐帧调整 DirectX 缓冲区。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,7 +26,7 @@ use crate::app::AppController;
 use crate::components::task_ui::{is_active_status, status_label};
 use crate::design::{self, Palette};
 use crate::file_icons;
-use crate::shell::native_window::{self, Frame, NativeHandle};
+use crate::shell::native_window::{self, NativeHandle};
 use crate::state::task_cache::{v_f64, v_str, v_u64};
 use crate::state::{Backend, TaskCache};
 use crate::util::{self, app_logo};
@@ -341,7 +341,13 @@ async fn open_popup(
         })
     })?;
     let start_bounds = start_bounds.filter(|_| native_supported);
-    let initial_bounds = start_bounds.unwrap_or(final_bounds);
+    #[cfg(windows)]
+    let start_bounds = start_bounds
+        .map(|bounds| display.as_ref().map_or(bounds, |d| bounds.intersect(&d.bounds())))
+        .filter(|bounds| valid_start_bounds(*bounds));
+    let initial_bounds = start_bounds.map_or(final_bounds, |start| {
+        if cfg!(windows) { start.union(&final_bounds) } else { start }
+    });
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(initial_bounds)),
         display_id: display.as_ref().map(|display| display.id()),
@@ -354,6 +360,9 @@ async fn open_popup(
             WindowBackgroundAppearance::Blurred
         },
         focus: false,
+        // 悬浮窗不抢焦点，默认的非活动窗口限帧会将动画限制在约 30 FPS。
+        #[cfg(windows)]
+        inactive_frame_interval: None,
         is_resizable: false,
         is_minimizable: false,
         is_movable: true,
@@ -368,29 +377,34 @@ async fn open_popup(
         cx.open_window(options, move |window, cx| {
             let self_handle = gpui_kit::Window::window_handle(window);
             let native = native_window::handle(window);
-            let native_start = native_window::capture(window);
-            let scale_factor = window.scale_factor();
-            let view = cx.new(|cx| {
-                let mut view = ProgressView {
+            let view = cx.new(|_cx| {
+                let view = ProgressView {
                     controller,
                     main,
                     self_handle,
                     summary: view_summary,
                     native,
-                    native_start,
                     final_bounds,
-                    start_bounds,
-                    scale_factor,
+                    #[cfg(windows)]
+                    collapse: start_bounds.map(|start| Collapse {
+                        start,
+                        started: None,
+                    }),
                     pause_pending: false,
                     hovered: false,
-                    morphing: false,
+                    morphing: cfg!(windows) && start_bounds.is_some(),
                     drag_ready: false,
                     down_pos: None,
                     dragged: false,
                     drag_started: None,
                     _morph: None,
                 };
-                view.start_morph(cx);
+                #[cfg(not(windows))]
+                let view = {
+                    let mut view = view;
+                    view.start_morph(window, start_bounds, _cx);
+                    view
+                };
                 view
             });
             *built_in_window.borrow_mut() = Some(view.clone());
@@ -708,16 +722,33 @@ fn primary_icon(summary: &TaskProgress, s: f32) -> Option<AnyElement> {
     ))
 }
 
+#[cfg(windows)]
+struct Collapse {
+    start: Bounds<Pixels>,
+    started: Option<Instant>,
+}
+
+#[cfg(windows)]
+fn collapse_bounds(start: Bounds<Pixels>, end: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
+    let origin = start.union(&end).origin;
+    Bounds::new(
+        start.origin - origin + (end.origin - start.origin) * t,
+        size(
+            start.size.width + (end.size.width - start.size.width) * t,
+            start.size.height + (end.size.height - start.size.height) * t,
+        ),
+    )
+}
+
 struct ProgressView {
     controller: Entity<AppController>,
     main: AnyWindowHandle,
     self_handle: AnyWindowHandle,
     summary: TaskProgress,
     native: Option<NativeHandle>,
-    native_start: Option<Frame>,
     final_bounds: Bounds<gpui_kit::Pixels>,
-    start_bounds: Option<Bounds<gpui_kit::Pixels>>,
-    scale_factor: f32,
+    #[cfg(windows)]
+    collapse: Option<Collapse>,
     pause_pending: bool,
     hovered: bool,
     morphing: bool,
@@ -729,15 +760,55 @@ struct ProgressView {
 }
 
 impl ProgressView {
-    fn start_morph(&mut self, cx: &mut Context<Self>) {
+    #[cfg(windows)]
+    fn collapse_frame(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let animation = self.collapse.as_mut()?;
+        let started = animation.started.get_or_insert_with(Instant::now);
+        let t = (started.elapsed().as_secs_f32() / MORPH_DURATION.as_secs_f32()).min(1.);
+        let bounds = collapse_bounds(animation.start, self.final_bounds, 1. - (1. - t).powi(3));
+        if t < 1. {
+            window.request_animation_frame();
+        } else {
+            // 在绘制结束后再调整 HWND，避免 WM_SIZE 在渲染期间重入。
+            let target = self.final_bounds;
+            let canvas = animation.start.union(&target);
+            let scale = window.scale_factor();
+            let handle = self.self_handle;
+            self.collapse = None;
+            self._morph = Some(cx.spawn(async move |this, cx| {
+                let Ok(Some((native, from))) = cx.update(|cx| {
+                    handle.update(cx, |_, window, _| {
+                        let frame = native_window::handle(window).zip(native_window::capture(window));
+                        if frame.is_none() {
+                            // 让 watch 重建悬浮条，避免留下占据大块屏幕的透明窗口。
+                            window.remove_window();
+                        }
+                        frame
+                    })
+                }) else {
+                    return;
+                };
+                let to = native_window::target_frame(from, canvas, target, scale);
+                native_window::set_frame(&native, to);
+                let _ = this.update(cx, |view, cx| {
+                    view.morphing = false;
+                    cx.notify();
+                });
+            }));
+        }
+        Some(bounds)
+    }
+
+    #[cfg(not(windows))]
+    fn start_morph(&mut self, window: &Window, start: Option<Bounds<Pixels>>, cx: &mut Context<Self>) {
         let Some(native) = self.native.clone() else {
             return;
         };
-        let (Some(from), Some(start_bounds)) = (self.native_start, self.start_bounds) else {
+        let (Some(from), Some(start_bounds)) = (native_window::capture(window), start) else {
             return;
         };
         let to =
-            native_window::target_frame(from, start_bounds, self.final_bounds, self.scale_factor);
+            native_window::target_frame(from, start_bounds, self.final_bounds, window.scale_factor());
         if from.approx_eq(&to) {
             return;
         }
@@ -966,7 +1037,11 @@ fn progress_fill(percent: Option<u8>, paused: bool, p: &Palette, s: f32) -> AnyE
 impl Render for ProgressView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = design::palette(cx);
-        let viewport = window.viewport_size();
+        #[cfg(windows)]
+        let frame = self.collapse_frame(window, cx);
+        #[cfg(not(windows))]
+        let frame: Option<Bounds<Pixels>> = None;
+        let viewport = frame.map_or_else(|| window.viewport_size(), |b| b.size);
         let width = f32::from(viewport.width).max(1.0);
         let height = f32::from(viewport.height).max(1.0);
         let final_w = f32::from(self.final_bounds.size.width).max(1.0);
@@ -975,9 +1050,13 @@ impl Render for ProgressView {
         let u = s * CARD_SCALE;
         if self.morphing {
             // 收起/展开中间帧只保留玻璃卡片 + 居中 Logo,避免数据布局随窗口缩放变形
+            let card = match frame {
+                Some(b) => div().absolute().left(b.origin.x).top(b.origin.y)
+                    .w(b.size.width).h(b.size.height),
+                None => div().size_full(),
+            };
             return div().size_full().child(
-                div()
-                    .size_full()
+                card
                     .rounded(px(12.))
                     .bg(design::glass_surface(&p))
                     .border(px(1.))
@@ -1213,6 +1292,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn collapse_uses_local_coordinates_on_a_secondary_display() {
+        let start = Bounds::new(point(px(-1500.), px(80.)), size(px(1200.), px(720.)));
+        let end = Bounds::new(point(px(-260.), px(920.)), size(px(240.), px(70.)));
+        let canvas = start.union(&end);
+        for (from, to) in [(start, end), (end, start)] {
+            let first = collapse_bounds(from, to, 0.);
+            let last = collapse_bounds(from, to, 1.);
+            assert_eq!(first.origin + canvas.origin, from.origin);
+            assert_eq!(last.origin + canvas.origin, to.origin);
+            assert_eq!(first.size, from.size);
+            assert_eq!(last.size, to.size);
+            let middle = collapse_bounds(from, to, 0.5);
+            assert_eq!(middle, Bounds::new(point(px(620.), px(420.)), size(px(720.), px(395.))));
+        }
+    }
 
     #[test]
     fn summarizes_active_download_upload_and_transfer_progress() {
